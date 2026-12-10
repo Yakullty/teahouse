@@ -103,7 +103,7 @@ function cancelAttachments(): void { attachments.clear(); markClipboardPasteHand
 const screenState = ref<ScreenState | null>(null)
 const screenAvailability = ref<ScreenAvailability | null>(null)
 const screenFeedback = ref('')
-const screenConfirmation = ref<{ nodeId: string; name: string; ip: string } | null>(null)
+const screenConfirmation = ref<{ nodeId: string; name: string } | null>(null)
 const screenRequestBusy = ref(false)
 let stopScreenState: (() => void) | undefined
 function receiveScreenState(state: ScreenState | null): void {
@@ -125,7 +125,7 @@ function requestScreen(): void {
     void sendScreenRequest(peer.value.nodeId, true)
     return
   }
-  screenConfirmation.value = { nodeId: peer.value.nodeId, name: peerName.value, ip: peer.value.ip }
+  screenConfirmation.value = { nodeId: peer.value.nodeId, name: peerName.value }
 }
 async function sendScreenRequest(id: string, focusOnly = false): Promise<void> {
   if (screenRequestBusy.value) return
@@ -257,7 +257,7 @@ const peerName = computed(() => {
   if (isGroup.value) return group.value?.name ?? tr('讨论组')
   return peer.value ? peer.value.remark || peer.value.nick : tr('未知节点')
 })
-const peerIp = computed(() => peer.value?.ip ?? '')
+const peerEncrypted = computed(() => peer.value?.encrypted === true)
 const peerOnline = computed(() => peer.value?.online ?? false)
 /** 群：成员才可发；单聊：文本随时可发（离线走补发） */
 const canSend = computed(() => (isGroup.value ? (group.value?.amMember ?? false) : true))
@@ -665,12 +665,6 @@ function togglePeerProfile(): void {
 
 function peerOrgPath(p: PeerView): string {
   return [p.company, p.dept, p.team].filter(Boolean).join(' / ') || tr('未分组')
-}
-
-function peerPlatformLabel(platform: PeerView['platform']): string {
-  if (platform === 'win') return 'Windows'
-  if (platform === 'mac') return 'macOS'
-  return 'Linux'
 }
 
 function peerLastSeenLabel(p: PeerView): string {
@@ -1418,7 +1412,7 @@ async function sendDropped(paths: string[]): Promise<void> {
     @dragleave="onDragLeave"
     @drop="onDrop"
   >
-    <ScreenRequestDialog v-if="screenConfirmation" :name="screenConfirmation.name" :ip="screenConfirmation.ip"
+    <ScreenRequestDialog v-if="screenConfirmation" :name="screenConfirmation.name"
       :busy="screenRequestBusy" @close="screenConfirmation = null" @confirm="sendScreenRequest(screenConfirmation.nodeId)" />
     <ForwardDialog v-if="forwardMsg" :msg="forwardMsg" @close="forwardMsg = null" />
     <div v-if="dragging" class="drop-mask">{{ tr('松手发送给 {0}', { 0: peerName }) }}</div>
@@ -1444,7 +1438,7 @@ async function sendDropped(paths: string[]): Promise<void> {
               <span class="state-word" :class="{ on: peerOnline }">{{
                 peerOnline ? tr('在线') : tr('离线')
               }}</span>
-              <template v-if="peerIp"> · {{ peerIp }}</template>
+              <template v-if="peerEncrypted"> · {{ tr('已加密') }}</template>
             </span>
           </span>
         </button>
@@ -1475,11 +1469,7 @@ async function sendDropped(paths: string[]): Promise<void> {
           </header>
           <div class="profile-rows">
             <div class="profile-row"><span>{{ tr('组织') }}</span><strong>{{ peerOrgPath(peer) }}</strong></div>
-            <div class="profile-row"><span>IP</span><strong>{{ peer.ip || tr('未知') }}</strong></div>
-            <div class="profile-row"><span>{{ tr('主机') }}</span><strong>{{ peer.host || tr('未知') }}</strong></div>
-            <div class="profile-row">
-              <span>{{ tr('平台') }}</span><strong>{{ peerPlatformLabel(peer.platform) }}</strong>
-            </div>
+            <div class="profile-row"><span>{{ tr('加密') }}</span><strong>{{ peer.keyChanged ? tr('密钥已变更') : peer.encrypted ? tr('已加密') : tr('未加密') }}</strong></div>
             <div class="profile-row">
               <span>{{ tr('最近') }}</span><strong>{{ peerLastSeenLabel(peer) }}</strong>
             </div>

@@ -241,6 +241,12 @@ export interface PeerView {
   ver: string
   /** 对端声明的能力位；未知位渲染层忽略。 */
   caps: string[]
+  /** enc1：对端已具备加密条件（声明能力 + 公钥合法）。 */
+  encrypted: boolean
+  /** 对端公钥指纹（四段十六进制）；无公钥为空串。 */
+  keyFingerprint: string
+  /** 公钥与本机钉扎值不一致（protocol §13.3），界面需提示。 */
+  keyChanged: boolean
 }
 
 /** 局域网自更新：当前可用的更新源（决议 #166）；无更新源时主进程返回 null。 */

@@ -1,4 +1,4 @@
-import { LIMITS, isScreenSessionId, isScreenToken, isScreenSize, SCREEN_MAX_FRAME_BYTES, type TcpFrame } from '../../shared/protocol'
+import { ENC_SALT_BYTES, LIMITS, isScreenSessionId, isScreenToken, isScreenSize, SCREEN_MAX_FRAME_BYTES, type TcpFrame } from '../../shared/protocol'
 import { decodeTcpEnvelopeObject } from './codec'
 
 // TCP 帧编解码（protocol §8）：4 字节大端长度前缀 + UTF-8 JSON 控制帧；
@@ -23,6 +23,14 @@ function isBoundedString(value: unknown, max: number): value is string {
 
 function isNonNegativeSafeInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0
+}
+
+/** 规范 base64 且解码后恰好 bytes 字节 */
+function isBase64OfBytes(value: unknown, bytes: number): value is string {
+  if (typeof value !== 'string' || value.length !== Math.ceil(bytes / 3) * 4) return false
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(value)) return false
+  const decoded = Buffer.from(value, 'base64')
+  return decoded.length === bytes && decoded.toString('base64') === value
 }
 
 /** TCP 控制帧逐类型白名单校验；所有网络输入先经此处再进入服务层。 */
@@ -84,6 +92,12 @@ export function decodeTcpFrameObject(raw: unknown): TcpFrame | null {
       if (!hasOnlyKeys(raw, ['type', 'ackFor'])) return null
       if (!isBoundedString(raw.ackFor, LIMITS.id)) return null
       return raw as unknown as TcpFrame
+    case 'enc-hello':
+      // 连接级加密握手（protocol §13.2）：必须是连接首帧，salt 为本连接一次性随机数
+      if (!hasOnlyKeys(raw, ['type', 'from', 'to', 'salt'])) return null
+      if (!isBoundedString(raw.from, LIMITS.from) || !isBoundedString(raw.to, LIMITS.from)) return null
+      if (!isBase64OfBytes(raw.salt, ENC_SALT_BYTES)) return null
+      return raw as unknown as TcpFrame
     default:
       return null
   }
@@ -94,6 +108,18 @@ export function encodeFrame(frame: TcpFrame): Buffer {
   const head = Buffer.alloc(4)
   head.writeUInt32BE(body.length)
   return Buffer.concat([head, body])
+}
+
+/** 帧写出侧的最小接口：明文 socket 与加密记录层共用，屏幕供流等只依赖它。 */
+export interface FrameIO {
+  write(data: Buffer, cb?: (error?: Error | null) => void): boolean
+  /** 写出后结束连接（明文直接 end，加密先写记录再 end） */
+  end(data: Buffer): void
+  destroy(): void
+  readonly destroyed: boolean
+  readonly remoteAddress?: string
+  setNoDelay(enable: boolean): void
+  once(event: 'close' | 'error', listener: () => void): void
 }
 
 /**
@@ -169,5 +195,45 @@ export class FrameReader {
       }
       this.onFrame(frame)
     }
+  }
+}
+
+export type FirstFrameResult =
+  | { state: 'pending' }
+  /** raw 为首帧的完整字节（含长度前缀），明文路径可回放给 FrameReader */
+  | { state: 'frame'; frame: TcpFrame; raw: Buffer; rest: Buffer }
+  | { state: 'error'; reason: string }
+
+/**
+ * 只解析连接首帧：用于在建立连接级加密（protocol §13.2）前判断对端是否发起 enc-hello。
+ * 首帧解析完成后返回剩余字节，由调用方转交 FrameReader 或加密记录层。
+ */
+export class FirstFrameReader {
+  private buf: Buffer = Buffer.alloc(0)
+  private settled = false
+
+  feed(chunk: Buffer): FirstFrameResult {
+    if (this.settled) return { state: 'pending' }
+    this.buf = this.buf.length === 0 ? chunk : Buffer.concat([this.buf, chunk])
+    if (this.buf.length < 4) return { state: 'pending' }
+    const len = this.buf.readUInt32BE(0)
+    if (len === 0 || len > MAX_FRAME) {
+      this.settled = true
+      return { state: 'error', reason: 'bad-frame-length' }
+    }
+    if (this.buf.length < 4 + len) return { state: 'pending' }
+    const raw = Buffer.from(this.buf.subarray(0, 4 + len))
+    const rest = Buffer.from(this.buf.subarray(4 + len))
+    this.settled = true
+    this.buf = Buffer.alloc(0)
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw.subarray(4).toString('utf8'))
+    } catch {
+      return { state: 'error', reason: 'bad-frame-json' }
+    }
+    const frame = decodeTcpFrameObject(parsed)
+    if (!frame) return { state: 'error', reason: 'bad-frame-shape' }
+    return { state: 'frame', frame, raw, rest }
   }
 }

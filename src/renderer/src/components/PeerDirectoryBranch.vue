@@ -41,7 +41,7 @@ function displayName(peer: PeerView): string {
           type="button"
           class="tree-row peer"
           :style="{ paddingLeft: (12 + (branch.level + 1) * 14) + 'px' }"
-          :aria-label="`${displayName(peer)}，${peer.online ? tr('在线') : tr('离线')}，${peer.ip}`"
+          :aria-label="`${displayName(peer)}，${peer.online ? tr('在线') : tr('离线')}`"
           :aria-current="peer.nodeId === selectedId ? 'true' : undefined"
           @click="emit('select', peer)"
           @dblclick="emit('chat', peer.nodeId)"
@@ -57,8 +57,10 @@ function displayName(peer: PeerView): string {
           <span class="peer-main">
             <span class="peer-name" :class="{ dim: !peer.online }">
               {{ displayName(peer) }}
+              <span v-if="peer.encrypted" class="peer-enc" :title="tr('端到端加密')">
+                <PantryIcon name="shield" :size="12" />
+              </span>
             </span>
-            <span class="peer-sub">{{ peer.ip }}</span>
           </span>
           <PresenceDot :online="peer.online" decorative />
         </button>
@@ -136,7 +138,7 @@ function displayName(peer: PeerView): string {
   text-overflow: ellipsis;
 }
 .peer-name.dim { color: var(--text-2); }
-.peer-sub { font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.peer-enc { display: inline-flex; align-items: center; margin-inline-start: 4px; color: var(--primary); vertical-align: middle; }
 @media (prefers-reduced-motion: reduce) {
   .tree-row, .arrow { transition: none; }
 }

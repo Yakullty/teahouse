@@ -12,6 +12,7 @@ import Database from 'better-sqlite3'
 import { openDatabase } from './db'
 import { MIGRATIONS, applyMigrations } from './migrations'
 import { PeersRepo } from './peers-repo'
+import { generateIdentityKeys } from '../net/crypto'
 import { ConvRepo } from './conv-repo'
 import { MsgRepo, msgRowToView } from './msg-repo'
 import { parseScreenRecord, type ScreenRecord } from '../../shared/remote-view'
@@ -250,6 +251,33 @@ try {
     .get('node-alice') as { first_seen: number; remark: string }
   assert.equal(rowAfter.first_seen, firstSeenBefore, 'first_seen 只写一次')
   assert.equal(rowAfter.remark, '备注-爱丽丝', 'remark 是本地资产，upsert 不得覆盖')
+
+  // 3.1 enc1 公钥钉扎往返：首次写入即记录，换钥只置标记（protocol §13.3）
+  const withKey = makePeer('alice', 3)
+  const keyA = generateIdentityKeys()
+  withKey.profile.pubkey = keyA.publicKey
+  repo.upsertMany([withKey])
+  let keys = repo.loadKeyStates()
+  assert.equal(keys.get('node-alice')?.pubkey, keyA.publicKey, '公钥应随联系人入库')
+  assert.equal(keys.get('node-alice')?.changed, false, '首次记录不得判为变更')
+  assert.equal(
+    repo.loadAll().find((p) => p.profile.nodeId === 'node-alice')?.profile.pubkey,
+    keyA.publicKey,
+    '载入应带回公钥'
+  )
+
+  const keyB = generateIdentityKeys()
+  withKey.profile.pubkey = keyB.publicKey
+  repo.upsertMany([withKey])
+  keys = repo.loadKeyStates()
+  assert.equal(keys.get('node-alice')?.pubkey, keyB.publicKey, '公钥应更新为最新值')
+  assert.equal(keys.get('node-alice')?.changed, true, '换钥必须留下变更记录')
+
+  // 无公钥的旧端资料不得清空已钉扎的公钥记录
+  const legacyPeer = makePeer('bob', 2)
+  repo.upsertMany([legacyPeer])
+  assert.equal(repo.loadKeyStates().get('node-bob')?.pubkey, '', '旧端不写公钥')
+  assert.equal(repo.loadKeyStates().get('node-alice')?.changed, true, '他人的钉扎状态不受影响')
 
   // 4. FTS 中文按字检索往返
   const insertMsg = db.prepare(`

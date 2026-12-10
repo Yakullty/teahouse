@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { hostname, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { atomicWriteJson } from '../util/atomic-write'
+import { generateIdentityKeys, isValidPrivateKey, isValidPublicKey, type IdentityKeyPair } from '../net/crypto'
 import {
   DEFAULT_TCP_PORT,
   DEFAULT_UDP_PORT,
@@ -24,6 +25,9 @@ import {
 interface IdentityFile {
   nodeId: string
   createdAt: number
+  /** X25519 长期身份密钥（base64 DER SPKI / PKCS8）；enc1 会话密钥派生用，缺失或损坏时补生成 */
+  publicKey?: string
+  privateKey?: string
 }
 
 export interface ConfigFile {
@@ -159,6 +163,8 @@ export interface AppState {
   profile: Profile
   config: ConfigFile
   configPath: string
+  /** enc1 长期身份密钥；公钥随资料广播，私钥永不离开本机 */
+  keys: IdentityKeyPair
 }
 
 export interface ProfilePatch {
@@ -364,10 +370,19 @@ export function loadAppState(
   const configPath = join(dataDir, 'config.json')
 
   let identity = readJson<IdentityFile>(identityPath)
+  let identityDirty = false
   if (!identity || typeof identity.nodeId !== 'string' || identity.nodeId.length === 0) {
     identity = { nodeId: randomUUID(), createdAt: Date.now() }
-    atomicWriteJson(identityPath, identity)
+    identityDirty = true
   }
+  // 节点 id 永不变；密钥缺失或损坏时只补密钥，不重置身份
+  if (!isValidPublicKey(identity.publicKey) || !isValidPrivateKey(identity.privateKey)) {
+    const keys = generateIdentityKeys()
+    identity.publicKey = keys.publicKey
+    identity.privateKey = keys.privateKey
+    identityDirty = true
+  }
+  if (identityDirty) atomicWriteJson(identityPath, identity)
 
   let config = readJson<ConfigFile>(configPath)
   if (!config || typeof config.nick !== 'string') {
@@ -522,8 +537,15 @@ export function loadAppState(
     platform: detectPlatform(),
     tcpPort,
     ver: appVersion,
-    caps
+    caps,
+    pubkey: identity.publicKey
   }
 
-  return { nodeId: identity.nodeId, profile, config, configPath }
+  return {
+    nodeId: identity.nodeId,
+    profile,
+    config,
+    configPath,
+    keys: { publicKey: identity.publicKey!, privateKey: identity.privateKey! }
+  }
 }

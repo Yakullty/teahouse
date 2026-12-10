@@ -7,7 +7,9 @@ import {
 } from '../../shared/protocol'
 import type { ScreenMode } from '../../shared/remote-view'
 import { inspectImageMetadata } from '../../shared/image-metadata'
-import { encodeFrame, FrameReader } from './frame'
+import { encodeFrame, FrameReader, type FrameIO } from './frame'
+import { createEncSession, type EncSession } from './enc-stream'
+import { newSalt } from './crypto'
 
 /** 复用图片元数据检查；完整 JPEG 的解码结果还须由查看窗口确认。 */
 export function screenImageSize(bytes: Uint8Array): { width: number; height: number } | null {
@@ -65,7 +67,7 @@ export interface ScreenSender {
 
 /** 握手已由服务校验；复用监听器的 FrameReader，粘在首包后的 next 不会丢失。 */
 export function createScreenSender(
-  socket: Socket,
+  io: FrameIO,
   sessionId: string,
   sample: (seq: number) => Promise<Uint8Array>,
   onEnd: (reason: ScreenEndReason) => void
@@ -83,7 +85,7 @@ export function createScreenSender(
     stopped = true
     clearTimeout(timer)
     clearTimeout(scheduled)
-    socket.destroy()
+    io.destroy()
   }
   const end = (reason: ScreenEndReason): void => {
     if (stopped) return
@@ -94,10 +96,10 @@ export function createScreenSender(
     clearTimeout(timer)
     timer = setTimeout(() => end('timeout'), ms)
   }
-  socket.once('close', () => end('disconnected'))
-  socket.once('error', () => end('disconnected'))
-  socket.setNoDelay(true)
-  socket.write(encodeFrame({ type: 'screen-ready', sessionId }))
+  io.once('close', () => end('disconnected'))
+  io.once('error', () => end('disconnected'))
+  io.setNoDelay(true)
+  io.write(encodeFrame({ type: 'screen-ready', sessionId }))
   deadline(SCREEN_IDLE_TIMEOUT_MS)
 
   return {
@@ -128,7 +130,7 @@ export function createScreenSender(
             creditedAt = at
             const header: ScreenFrame = { type: 'screen-frame', sessionId, seq: sequence, ...size, len: bytes.byteLength }
             // 一帧一次写出；回调前保持 busy，慢 socket 不产生第二份编码结果。
-            socket.write(Buffer.concat([encodeFrame(header), Buffer.from(bytes)]), () => {
+            io.write(Buffer.concat([encodeFrame(header), Buffer.from(bytes)]), () => {
               if (stopped) return
               busy = false
               deadline(SCREEN_IDLE_TIMEOUT_MS)
@@ -143,6 +145,7 @@ export function createScreenSender(
 export class ScreenReceiver {
   private readonly socket: Socket
   private readonly rate = new ScreenRate()
+  private readonly writeOut: (data: Buffer) => boolean
   private stopped = false
   private ready = false
   private waiting = false
@@ -161,10 +164,33 @@ export class ScreenReceiver {
     onReady: () => void
     onTarget: (fps: number) => void
     onEnd: (reason: ScreenEndReason) => void
+    /** enc1 连接级加密（protocol §13.2）：连接后先发 enc-hello，之后整条连接走加密记录层 */
+    enc?: { key: Buffer; peerId: string }
   }) {
     this.socket = createConnection({ host: opts.host, port: opts.port })
     this.socket.setNoDelay(true)
     this.deadline(SCREEN_CONNECT_TIMEOUT_MS)
+    let session: EncSession | null = null
+    let hello: Buffer | null = null
+    if (opts.enc) {
+      const salt = newSalt()
+      hello = encodeFrame({
+        type: 'enc-hello',
+        from: opts.selfId,
+        to: opts.enc.peerId,
+        salt: salt.toString('base64')
+      })
+      session = createEncSession({
+        write: (buf, cb) => this.socket.write(buf, cb),
+        key: opts.enc.key,
+        salt,
+        from: opts.selfId,
+        to: opts.enc.peerId,
+        inbound: 's2c',
+        onError: () => this.end('protocol-error')
+      })
+    }
+    this.writeOut = (data) => (session ? session.write(data) : this.socket.write(data))
     const reader = new FrameReader((frame) => {
       if (this.stopped) return
       if (!this.ready && frame.type === 'screen-ready' && frame.sessionId === opts.sessionId) {
@@ -204,9 +230,18 @@ export class ScreenReceiver {
       }).catch(() => this.end('protocol-error'))
     }, () => this.end('protocol-error'))
     this.socket.on('connect', () => {
-      if (!this.stopped) this.socket.write(encodeFrame({ type: 'screen-open', from: opts.selfId, sessionId: opts.sessionId, token: opts.token }))
+      if (this.stopped) return
+      // enc-hello 是握手帧本身，必须明文写出；其后的 screen-open 才走加密记录层
+      if (hello) this.socket.write(hello)
+      this.writeOut(encodeFrame({ type: 'screen-open', from: opts.selfId, sessionId: opts.sessionId, token: opts.token }))
     })
-    this.socket.on('data', chunk => reader.feed(chunk))
+    this.socket.on('data', chunk => {
+      if (session) {
+        for (const piece of session.feed(chunk)) reader.feed(piece)
+      } else {
+        reader.feed(chunk)
+      }
+    })
     this.socket.once('error', () => this.end('disconnected'))
     this.socket.once('close', () => this.end('disconnected'))
   }
@@ -255,7 +290,7 @@ export class ScreenReceiver {
       this.sentAt = performance.now()
       this.sequence += 1
       this.deadline(SCREEN_FRAME_TIMEOUT_MS)
-      this.socket.write(encodeFrame({ type: 'screen-next', sessionId: this.opts.sessionId, seq: this.sequence }))
+      this.writeOut(encodeFrame({ type: 'screen-next', sessionId: this.opts.sessionId, seq: this.sequence }))
     }, Math.max(0, Math.ceil(1000 / this.targetFps - (performance.now() - this.sentAt))))
   }
 }

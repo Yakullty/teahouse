@@ -90,12 +90,6 @@ function orgPath(p: PeerView): string {
   return [p.company, p.dept, p.team].filter(Boolean).join(' / ') || tr('未分组')
 }
 
-function platformLabel(platform: PeerView['platform']): string {
-  if (platform === 'win') return 'Windows'
-  if (platform === 'mac') return 'macOS'
-  return 'Linux'
-}
-
 function lastSeenLabel(peer: PeerView): string {
   if (peer.online) return tr('当前在线')
   return listTime(peer.lastSeen) || tr('离线')
@@ -154,16 +148,14 @@ function lastSeenLabel(peer: PeerView): string {
         </div>
         <div class="info-list">
           <div class="info-row">
-            <span>IP</span>
-            <strong>{{ peer.ip }}</strong>
+            <span>{{ tr('加密') }}</span>
+            <strong :class="{ warning: peer.keyChanged }">
+              {{ peer.keyChanged ? tr('密钥已变更') : peer.encrypted ? tr('已加密') : tr('未加密') }}
+            </strong>
           </div>
-          <div class="info-row">
-            <span>{{ tr('主机') }}</span>
-            <strong>{{ peer.host }}</strong>
-          </div>
-          <div class="info-row">
-            <span>{{ tr('平台') }}</span>
-            <strong>{{ platformLabel(peer.platform) }}</strong>
+          <div v-if="peer.keyFingerprint" class="info-row">
+            <span>{{ tr('密钥指纹') }}</span>
+            <strong class="fingerprint">{{ peer.keyFingerprint }}</strong>
           </div>
           <div class="info-row">
             <span>{{ tr('最近') }}</span>
@@ -340,6 +332,8 @@ h2 {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.info-row strong.warning { color: var(--danger); }
+.info-row strong.fingerprint { font-variant-numeric: tabular-nums; letter-spacing: 0.02em; }
 .profile-actions {
   min-height: 54px;
   display: flex;

@@ -5,7 +5,7 @@ import PantryIcon from './PantryIcon.vue'
 import { tr } from '../utils/i18n'
 
 const props = defineProps<{ localIp?: string }>()
-const networkIp = computed(() => props.localIp?.startsWith('127.') ? '' : props.localIp ?? '')
+const hasNetwork = computed(() => Boolean(props.localIp && !props.localIp.startsWith('127.')))
 const address = ref('')
 const probing = ref(false)
 const probeStatus = ref<'added' | 'invalid' | 'failed' | null>(null)
@@ -26,9 +26,9 @@ async function addAddress(): Promise<void> {
 }
 
 async function copyIp(): Promise<void> {
-  if (!networkIp.value) return
+  if (!props.localIp || props.localIp.startsWith('127.')) return
   try {
-    await navigator.clipboard.writeText(networkIp.value)
+    await navigator.clipboard.writeText(props.localIp)
     copyStatus.value = 'copied'
   } catch {
     copyStatus.value = 'failed'
@@ -41,10 +41,9 @@ async function copyIp(): Promise<void> {
     <div class="pane-empty">
       <span class="pane-empty-icon"><PantryIcon name="users" :size="30" /></span>
       <h2 id="discovery-heading">{{ tr('还没找到同事') }}</h2>
-      <p v-if="localIp && !networkIp">{{ tr('请先连接局域网，再请同事打开茶话间。') }}</p>
+      <p v-if="localIp && !hasNetwork">{{ tr('请先连接局域网，再请同事打开茶话间。') }}</p>
       <p v-else>{{ tr('请同事在同一局域网打开茶话间。发现后，对方会出现在左侧通讯录。') }}</p>
-      <div v-if="networkIp" class="ip">
-        <span>{{ tr('本机 IP：{0}', { 0: networkIp }) }}</span>
+      <div v-if="hasNetwork" class="ip">
         <button class="icon-control compact-icon" type="button" :title="tr('复制本机 IP')" :aria-label="tr('复制本机 IP')" @click="copyIp">
           <PantryIcon :name="copyStatus === 'copied' ? 'check' : 'copy'" :size="15" />
         </button>
@@ -69,7 +68,6 @@ async function copyIp(): Promise<void> {
 .discovery { display: flex; min-height: 0; overflow: auto; }
 .pane-empty { margin: auto; flex: 0 1 420px; }
 .ip { display: flex; align-items: center; gap: 4px; color: var(--text-2); font-size: var(--font-sm); }
-.ip span:first-child { user-select: text; font-variant-numeric: tabular-nums; }
 details { width: min(100%, 320px); padding-top: 12px; border-top: 1px solid var(--line); }
 summary { color: var(--primary-hover); cursor: pointer; font-size: var(--font-sm); }
 form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; margin-top: 12px; text-align: start; }

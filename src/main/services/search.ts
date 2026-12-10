@@ -8,6 +8,7 @@ import type {
   SearchResult
 } from '../../shared/ipc'
 import type { PeerRegistry } from '../net/peer-registry'
+import { profileEncryption } from '../net/enc'
 import { searchTerms } from '../../shared/search-terms'
 import { toFtsQuery } from '../store/fts'
 import { parsePkRef, pkPreview } from '../../shared/pk'
@@ -55,23 +56,29 @@ export class SearchService {
         )
       })
       .slice(0, 20)
-      .map((r) => ({
-        nodeId: r.profile.nodeId,
-        nick: r.profile.nick,
-        remark: this.remarkOf(r.profile.nodeId),
-        company: r.profile.company,
-        dept: r.profile.dept,
-        team: r.profile.team,
-        avatar: r.profile.avatar,
-        avatarHash: r.profile.avatarHash ?? '',
-        host: r.profile.host,
-        platform: r.profile.platform,
-        ip: r.ip,
-        online: r.online,
-        lastSeen: r.lastSeen,
-        ver: r.profile.ver,
-        caps: Array.isArray(r.profile.caps) ? r.profile.caps : []
-      }))
+      .map((r) => {
+        const encView = profileEncryption(r.profile)
+        return {
+          nodeId: r.profile.nodeId,
+          nick: r.profile.nick,
+          remark: this.remarkOf(r.profile.nodeId),
+          company: r.profile.company,
+          dept: r.profile.dept,
+          team: r.profile.team,
+          avatar: r.profile.avatar,
+          avatarHash: r.profile.avatarHash ?? '',
+          host: r.profile.host,
+          platform: r.profile.platform,
+          ip: r.ip,
+          online: r.online,
+          lastSeen: r.lastSeen,
+          ver: r.profile.ver,
+          caps: Array.isArray(r.profile.caps) ? r.profile.caps : [],
+          encrypted: encView.encrypted,
+          keyFingerprint: encView.fingerprint,
+          keyChanged: false // 搜索结果不显示加密状态，钉扎判定只在通讯录做
+        }
+      })
 
     const terms = searchTerms(q)
     const params: Params = {}

@@ -36,7 +36,7 @@ onMounted(() => { void cabinet.init() })
       <button
         v-for="p in visiblePeers" :key="p.nodeId" type="button" class="destination peer"
         :aria-current="cabinet.target.kind === 'peer' && cabinet.target.peerId === p.nodeId ? 'page' : undefined"
-        :title="[cabinetPeerName(p), p.dept, p.ip].filter(Boolean).join(' · ')"
+        :title="[cabinetPeerName(p), p.dept].filter(Boolean).join(' · ')"
         @click="cabinet.selectPeer(p.nodeId)"
       >
         <AvatarMark class="peer-avatar" :name="cabinetPeerName(p)" :avatar="p.avatar" :avatar-hash="p.avatarHash" :presence="p.online ? 'online' : 'offline'" />

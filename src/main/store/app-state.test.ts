@@ -2,8 +2,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { generateIdentityKeys, isValidPrivateKey, isValidPublicKey, deriveSessionKey } from '../net/crypto'
 import { addSharedScanRanges, importScanRanges, loadAppState, saveAppSettings, saveProfile, saveProfileCaps, type ProfilePatch } from './app-state'
-
 const directories: string[] = []
 
 function makeState() {
@@ -136,5 +136,60 @@ describe('资料版本与持久化', () => {
     expect(state.profile.profileRev).toBe(previousRev)
     expect(state.config.profileRev).toBe(previousRev)
     expect(JSON.parse(readFileSync(state.configPath, 'utf8')).profileRev).toBe(previousRev)
+  })
+})
+
+describe('enc1 身份密钥', () => {
+  it('首次启动生成密钥对并随资料广播公钥', () => {
+    const state = makeState()
+    const identityPath = join(directories[0], 'identity.json')
+    const identity = JSON.parse(readFileSync(identityPath, 'utf8')) as Record<string, unknown>
+    expect(typeof identity.publicKey).toBe('string')
+    expect(typeof identity.privateKey).toBe('string')
+    expect(state.profile.pubkey).toBe(state.keys.publicKey)
+    expect(isValidPublicKey(state.keys.publicKey)).toBe(true)
+    expect(isValidPrivateKey(state.keys.privateKey)).toBe(true)
+  })
+
+  it('重启复用同一身份：节点 id 与密钥都不变', () => {
+    const first = makeState()
+    const again = loadAppState(directories[0], '0.0.0-test')
+    expect(again.nodeId).toBe(first.nodeId)
+    expect(again.keys.publicKey).toBe(first.keys.publicKey)
+    expect(again.keys.privateKey).toBe(first.keys.privateKey)
+  })
+
+  it('老库缺密钥时只补密钥，不改节点 id', () => {
+    const state = makeState()
+    const identityPath = join(directories[0], 'identity.json')
+    const legacy = JSON.parse(readFileSync(identityPath, 'utf8')) as Record<string, unknown>
+    delete legacy.publicKey
+    delete legacy.privateKey
+    writeFileSync(identityPath, JSON.stringify(legacy))
+
+    const upgraded = loadAppState(directories[0], '0.0.0-test')
+    expect(upgraded.nodeId).toBe(state.nodeId)
+    expect(isValidPublicKey(upgraded.keys.publicKey)).toBe(true)
+    expect(upgraded.profile.pubkey).toBe(upgraded.keys.publicKey)
+    expect(JSON.parse(readFileSync(identityPath, 'utf8')).nodeId).toBe(state.nodeId)
+  })
+
+  it('损坏的私钥会被重新生成，公私钥保持配对', () => {
+    const state = makeState()
+    const identityPath = join(directories[0], 'identity.json')
+    const broken = JSON.parse(readFileSync(identityPath, 'utf8')) as Record<string, unknown>
+    broken.privateKey = Buffer.from('不是 PKCS8').toString('base64')
+    writeFileSync(identityPath, JSON.stringify(broken))
+
+    const fixed = loadAppState(directories[0], '0.0.0-test')
+    expect(isValidPrivateKey(fixed.keys.privateKey)).toBe(true)
+    expect(fixed.keys.publicKey).not.toBe(state.keys.publicKey)
+    // 配对校验：与第三方各自派生应得到同一把会话密钥
+    const peer = generateIdentityKeys()
+    expect(
+      deriveSessionKey(fixed.keys, peer.publicKey, 'node-self', 'node-peer').equals(
+        deriveSessionKey(peer, fixed.keys.publicKey, 'node-peer', 'node-self')
+      )
+    ).toBe(true)
   })
 })

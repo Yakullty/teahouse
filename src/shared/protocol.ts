@@ -118,6 +118,7 @@ export const LIMITS = {
   id: 64,
   from: 64,
   ip: 45,
+  pubkey: 128,
   groupAdminPassword: 64,
   groupAdminHint: 40,
   groupAdminHash: 64,
@@ -149,6 +150,8 @@ export interface Profile {
   ver: string
   /** 能力声明，供未来扩展探测 */
   caps: string[]
+  /** X25519 公钥（base64 DER SPKI）；enc1 能力位持有者必带，旧端忽略该字段 */
+  pubkey?: string
 }
 
 /** caps 能力位（protocol §3 / 决议 #166）：声明本节点能力，供对端探测；入站未知位忽略。 */
@@ -175,7 +178,12 @@ export const CAPS = {
    */
   fileCabinet: 'shr1',
   remoteView: 'rv1',
-  remoteShare: 'rvs1'
+  remoteShare: 'rvs1',
+  /**
+   * 支持 enc 加密信封与 TCP 连接级加密（enc-hello）。声明者必带 profile.pubkey；
+   * 未声明的对端一律保持明文，加密能力逐对端协商，不做全局开关。
+   */
+  enc1: 'enc1'
 } as const
 
 /**
@@ -209,6 +217,22 @@ export interface Envelope<T = unknown> {
   ts: number
   payload: T
 }
+
+/**
+ * 加密信封载荷（enc1）：密文内是完整的内层信封 JSON。
+ * 外层复用内层的 v/id/from/ts，ACK 与去重锚点因此不变；AAD 绑定这四项。
+ */
+export interface EncPayload {
+  /** base64，12 字节随机 nonce */
+  nonce: string
+  /** base64，AES-256-GCM 密文（含 16 字节 tag） */
+  ct: string
+}
+
+/** TCP 连接级加密的单条记录上限（明文 + tag），覆盖屏幕帧的 512KiB 上限 */
+export const ENC_MAX_RECORD = 1024 * 1024
+/** enc-hello 的 salt 字节数 */
+export const ENC_SALT_BYTES = 16
 
 /** entry / alive / profile 的载荷 */
 export interface ProfilePayload {
@@ -583,6 +607,8 @@ export type ScreenPayload =
   | { op: 'reject'; sessionId: string; reason: ScreenRejectReason }
   | { op: 'end'; sessionId: string; reason: ScreenEndReason }
 export type ScreenOpenFrame = { type: 'screen-open'; from: string; sessionId: string; token: string }
+/** 连接级加密握手：必须是对端连接的首帧；之后的记录全部走 AES-256-GCM */
+export type EncHelloFrame = { type: 'enc-hello'; from: string; to: string; salt: string }
 export type ScreenFrame = { type: 'screen-frame'; sessionId: string; seq: number; width: number; height: number; len: number }
 export type ScreenTcpFrame = ScreenOpenFrame | ScreenFrame
   | { type: 'screen-ready'; sessionId: string }
@@ -602,6 +628,7 @@ export function isScreenSize(width: unknown, height: unknown): boolean {
 }
 export type TcpFrame =
   | ScreenTcpFrame
+  | EncHelloFrame
   | PullFrame
   | PullOkFrame
   | DoneFrame
@@ -626,7 +653,9 @@ export const MSG_TYPES = {
   avatar: 'avatar',
   update: 'update',
   share: 'share',
-  screen: 'screen'
+  screen: 'screen',
+  /** 加密信封：内层是任意可靠控制报文，旧端按未知类型忽略 */
+  enc: 'enc'
 } as const
 
 export function isAvatarHash(value: unknown): value is string {

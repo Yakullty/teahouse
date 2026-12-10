@@ -316,8 +316,6 @@ const selfOrgPath = computed(() => {
     .filter((item): item is string => Boolean(item))
   return parts.length > 0 ? parts.join(' / ') : tr('未设置组织信息')
 })
-const selfIpText = computed(() => info.value?.localIp || tr('正在获取'))
-const selfHostText = computed(() => settings.value?.host.trim() || tr('主机名未加载'))
 const selfNodeShort = computed(() => info.value?.nodeId.slice(0, 8) ?? tr('加载中'))
 const activeRailHint = ref<string | null>(null)
 
@@ -622,18 +620,10 @@ onUnmounted(() => {
             </div>
           </div>
           <div class="self-card-body">
-            <div class="self-card-network">
-              <span class="self-card-network-label">{{ tr('本机 IP') }}</span>
-              <span class="self-card-ip">{{ selfIpText }}</span>
-            </div>
             <dl class="self-card-details">
               <div class="self-card-detail">
                 <dt>{{ tr('组织') }}</dt>
                 <dd>{{ selfOrgPath }}</dd>
-              </div>
-              <div class="self-card-detail">
-                <dt>{{ tr('设备') }}</dt>
-                <dd>{{ selfHostText }}</dd>
               </div>
             </dl>
             <div class="self-card-node">
@@ -1063,30 +1053,6 @@ onUnmounted(() => {
   display: grid;
   gap: 12px;
   padding: 12px 16px 14px;
-}
-.self-card-network {
-  display: grid;
-  gap: 5px;
-  min-width: 0;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: var(--primary-weak);
-}
-.self-card-network-label {
-  color: var(--text-3);
-  font-size: 11px;
-  line-height: 1;
-}
-.self-card-ip {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--primary);
-  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.3;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .self-card-details {
   display: grid;

@@ -31,7 +31,7 @@ onMounted(() => dialog.value?.showModal())
         <input v-if="group.members.length > 10" v-model="query" class="filter" :placeholder="tr('搜索昵称或 IP')" :aria-label="tr('搜索群成员')" />
         <ul><li v-for="m in members" :key="m.id">
           <GroupMemberIdentity :name="m.name" :self="m.self"
-            :detail="m.self ? tr('我') : [m.peer?.online ? tr('在线') : tr('离线'), m.peer?.ip || m.id.slice(0, 8)].join(' · ')"
+            :detail="m.self ? tr('我') : (m.peer ? (m.peer.online ? tr('在线') : tr('离线')) : '')"
             @chat="emit('chat', m.id)">
             <AvatarMark class="avatar" :avatar="-1" :name="m.name" :compat-ready="m.peer?.chatConnected" :compat-photo="m.peer ? nwtAvatarUrl(m.peer) : ''"
               :presence="m.self || m.peer?.online ? 'online' : 'offline'" />

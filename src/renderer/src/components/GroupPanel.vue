@@ -77,7 +77,7 @@ const repeatedNames = computed(() => {
 })
 function memberDetail(id: string): string {
   if (id === props.selfId || (peersStore.byId(id) && !repeatedNames.value.has(nameOf(id)))) return ''
-  return [peersStore.byId(id)?.ip, id.slice(0, 8)].filter(Boolean).join(' · ')
+  return id.slice(0, 8)
 }
 function avatarOf(id: string): number {
   // 自己不在 peersStore 里，头像取自己的真实设置（决议 #83）

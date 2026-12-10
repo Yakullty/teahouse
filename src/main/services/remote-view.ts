@@ -1,7 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
-import type { Socket } from 'node:net'
 import {
   CAPS, SCREEN_REQUEST_TIMEOUT_MS, SCREEN_CONNECT_TIMEOUT_MS, SCREEN_REQUEST_INTERVAL_MS,
   SCREEN_TERMINAL_TTL_MS, SCREEN_TERMINAL_MAX,
@@ -9,6 +8,8 @@ import {
 } from '../../shared/protocol'
 import type { ScreenAvailability, ScreenMode, ScreenState, ScreenRequestResult } from '../../shared/remote-view'
 import { createScreenSender, ScreenReceiver, type ScreenSender } from '../net/screen-stream'
+import type { FrameIO } from '../net/frame'
+import type { EncContext } from '../net/enc'
 
 export interface ScreenPeer { ip: string; tcpPort: number; online: boolean; name: string; caps: string[] }
 export interface RemoteViewDeps {
@@ -18,6 +19,8 @@ export interface RemoteViewDeps {
   send: (id: string, payload: ScreenPayload, bestEffort: boolean, signal?: AbortSignal) => Promise<boolean>
   sample: (sessionId: string, seq: number) => Promise<Uint8Array>
   display: (sessionId: string, seq: number, bytes: Uint8Array, width: number, height: number) => Promise<void>
+  /** enc1 加密上下文（protocol §13）：对端支持时屏幕流走连接级加密 */
+  enc?: EncContext
 }
 
 /** 单节点只持有一个会话；UI、协议和采集均由本服务的状态授权。 */
@@ -100,6 +103,7 @@ export class RemoteViewService extends EventEmitter {
     this.phase('connecting', SCREEN_CONNECT_TIMEOUT_MS)
     this.receiver = new ScreenReceiver({
       host: peer.ip, port: this.tcpPort, selfId: this.deps.selfId, sessionId, token: payload.token,
+      enc: this.encFor(peerId),
       display: (seq, bytes, width, height) => this.deps.display(sessionId, seq, bytes, width, height),
       onReady: () => { if (this.matches(sessionId)) this.phase('active') },
       onTarget: fps => {
@@ -146,13 +150,13 @@ export class RemoteViewService extends EventEmitter {
     } else this.stop(sessionId, 'capture-ended')
   }
 
-  open(socket: Socket, frame: ScreenOpenFrame): ((frame: TcpFrame) => void) | null {
+  open(io: FrameIO, frame: ScreenOpenFrame): ((frame: TcpFrame) => void) | null {
     const s = this.active()
     if (!s || s.role !== 'sharer' || s.phase !== 'connecting' || s.sessionId !== frame.sessionId ||
-        s.peerId !== frame.from || socket.remoteAddress?.replace(/^::ffff:/, '') !== s.peerIp ||
+        s.peerId !== frame.from || io.remoteAddress?.replace(/^::ffff:/, '') !== s.peerIp ||
         !this.token || this.token !== frame.token || !this.peerValid() || !this.deps.available().share) return null
     this.token = null
-    this.sender = createScreenSender(socket, s.sessionId, seq => this.deps.sample(s.sessionId, seq), reason => this.stop(s.sessionId, reason))
+    this.sender = createScreenSender(io, s.sessionId, seq => this.deps.sample(s.sessionId, seq), reason => this.stop(s.sessionId, reason))
     this.phase('active')
     return this.sender.handle
   }
@@ -218,6 +222,11 @@ export class RemoteViewService extends EventEmitter {
     this.publish(true)
   }
   private active(): ScreenState | null { return this.state?.phase !== 'ended' ? this.state : null }
+  private encFor(peerId: string): { key: Buffer; peerId: string } | undefined {
+    if (!this.deps.enc?.canEncrypt(peerId)) return undefined
+    const key = this.deps.enc.sessionKey(peerId)
+    return key ? { key, peerId } : undefined
+  }
   private matches(id: string): boolean { return this.active()?.sessionId === id }
   private peerValid(): boolean {
     const s = this.active()

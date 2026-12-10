@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { decode, decodeTcpEnvelopeObject, encode, makeEnvelope } from './codec'
+import { sealEnvelope } from './enc'
+import { deriveSessionKey, generateIdentityKeys, type IdentityKeyPair } from './crypto'
 import {
   AVATAR_MAX_BYTES,
   GROUP_IMG_AUTO_ACCEPT,
@@ -932,3 +934,46 @@ it.each([MSG_TYPES.entry, MSG_TYPES.alive])('%s 校验可选探活关联标识�
     expect(decode(encode(makeEnvelope(type, 'node-aaaa', { profile: makeProfile(), probeId }))).ok).toBe(false)
   }
 })
+
+describe('enc1 入站校验', () => {
+  it('资料里的公钥字段：缺省放行、合法通过、伪造整份作废', () => {
+    const keys = generateIdentityKeys()
+    expect(decode(encode(makeEnvelope(MSG_TYPES.entry, 'node-aaaa', { profile: makeProfile() }))).ok).toBe(true)
+    expect(decode(encode(makeEnvelope(MSG_TYPES.entry, 'node-aaaa', { profile: makeProfile({ pubkey: keys.publicKey }) }))).ok).toBe(true)
+    for (const pubkey of ['', 'not-base64!!', Buffer.from('x'.repeat(32)).toString('base64')]) {
+      expect(decode(encode(makeEnvelope(MSG_TYPES.entry, 'node-aaaa', { profile: makeProfile({ pubkey }) }))))
+        .toEqual({ ok: false, reason: 'bad-payload:entry' })
+    }
+    // 超长公钥受 LIMITS.pubkey 约束
+    expect(decode(encode(makeEnvelope(MSG_TYPES.entry, 'node-aaaa', {
+      profile: makeProfile({ pubkey: 'A'.repeat(LIMITS.pubkey + 4) })
+    }))).ok).toBe(false)
+  })
+
+  it('enc 外壳只受理规范 base64 的定长 nonce 与足长密文', () => {
+    const keys = generateIdentityKeys()
+    const sealed = sealEnvelope(makeEnvelope(MSG_TYPES.msg, 'node-aaaa', { text: 'hi', kind: 'text' }), sharedKeyWith(keys))
+    expect(decode(encode(sealed))).toMatchObject({ ok: true, known: true, env: { type: MSG_TYPES.enc } })
+
+    for (const payload of [
+      { nonce: Buffer.alloc(11).toString('base64'), ct: sealed.payload.ct },
+      { nonce: Buffer.alloc(13).toString('base64'), ct: sealed.payload.ct },
+      { nonce: sealed.payload.nonce, ct: Buffer.alloc(15).toString('base64') },
+      { nonce: sealed.payload.nonce, ct: 'abc' },
+      { nonce: sealed.payload.nonce, ct: '!!!' },
+      { nonce: sealed.payload.nonce },
+      { ct: sealed.payload.ct }
+    ]) {
+      expect(decode(encode({ ...sealed, payload }))).toEqual({ ok: false, reason: `bad-payload:${MSG_TYPES.enc}` })
+    }
+  })
+
+  it('未知类型的密文外壳仍走原信封通道', () => {
+    const result = decode(encode(makeEnvelope('future-type', 'node-aaaa', { anything: 1 })))
+    expect(result).toMatchObject({ ok: true, known: false })
+  })
+})
+
+function sharedKeyWith(keys: IdentityKeyPair): Buffer {
+  return deriveSessionKey(generateIdentityKeys(), keys.publicKey, 'node-aaaa', 'node-bbbb')
+}

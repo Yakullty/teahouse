@@ -47,11 +47,12 @@
   "host":    "zhangsan-PC",
   "platform":"win|mac|linux",
   "tcpPort": 17879,
-  "caps":    ["grp1","img1"]    // 能力声明，供未来扩展探测
+  "caps":    ["grp1","img1"],   // 能力声明，供未来扩展探测
+  "pubkey":  "MCowBQYDK2VwAyEA…" // X25519 公钥（base64 DER SPKI），声明 enc1 时携带（见 §13）
 }
 ```
 
-**caps 能力位**（短串，入站按 `LIMITS.capItem` 截断、未知位忽略）：`grp1` 群聊、`img1` 图片消息、**`av1` 自定义头像**（决议 #243，理解资料/群元数据头像哈希与 `avatar` 按需取图）、**`mrec1` 媒体撤回**（决议 #188，支持 `file-ctl offer.msgId` 与图片 / 未完成文件撤回）、**`tbl1` 表格图片文字视图**（决议 #190，支持 `file-ctl offer.tableText/tableTextTruncated`，图片气泡可在图片 / 原始 TSV 文本间切换）、**`fd1` 私聊文件直接发送**（决议 #174，支持接收 `file-ctl {op:"direct"}` 并按本地策略自动 accept）、**`tw1` 传输排队与可恢复取消**（决议 #211，支持接收 TCP `wait` 帧；作为发送方时收到对端 cancel 后保留供流授权，允许接收方此后凭原 transferId 断点重拉）、**`shr1` 共享文件柜**（决议 #271/#275，支持 `share` 报文的 `list/list-ok/get/deny` 与 `file-ctl offer.purpose:"share-get"|"share-put"`）——只声明能力，**不代表已开共享**：是否可见、可下载、可上传一律由共享方本机按"默认档 + 按人例外"当场判定，未声明者按未知类型忽略 `share` 报文，新端对其灰显文件柜入口并拒收其 `purpose:"share-*"` offer、**`upd1` 可作为本平台更新源**（决议 #166/#170/#181）——声明者运行于可分发形态（Windows nsis 安装版可自留安装器、Linux deb 可经 `dpkg-deb` 自重打包），且本机已有可提供的本平台安装包，能向同平台、同架构、版本更低的节点提供安装包；形态不可分发 / 尚未备妥包时不声明。绿色版（portable / AppImage）机制上同样适用，本期实现聚焦 nsis / deb。
+**caps 能力位**（短串，入站按 `LIMITS.capItem` 截断、未知位忽略）：`grp1` 群聊、`img1` 图片消息、**`av1` 自定义头像**（决议 #243，理解资料/群元数据头像哈希与 `avatar` 按需取图）、**`mrec1` 媒体撤回**（决议 #188，支持 `file-ctl offer.msgId` 与图片 / 未完成文件撤回）、**`tbl1` 表格图片文字视图**（决议 #190，支持 `file-ctl offer.tableText/tableTextTruncated`，图片气泡可在图片 / 原始 TSV 文本间切换）、**`fd1` 私聊文件直接发送**（决议 #174，支持接收 `file-ctl {op:"direct"}` 并按本地策略自动 accept）、**`tw1` 传输排队与可恢复取消**（决议 #211，支持接收 TCP `wait` 帧；作为发送方时收到对端 cancel 后保留供流授权，允许接收方此后凭原 transferId 断点重拉）、**`shr1` 共享文件柜**（决议 #271/#275，支持 `share` 报文的 `list/list-ok/get/deny` 与 `file-ctl offer.purpose:"share-get"|"share-put"`）——只声明能力，**不代表已开共享**：是否可见、可下载、可上传一律由共享方本机按"默认档 + 按人例外"当场判定，未声明者按未知类型忽略 `share` 报文，新端对其灰显文件柜入口并拒收其 `purpose:"share-*"` offer、**`upd1` 可作为本平台更新源**（决议 #166/#170/#181）——声明者运行于可分发形态（Windows nsis 安装版可自留安装器、Linux deb 可经 `dpkg-deb` 自重打包），且本机已有可提供的本平台安装包，能向同平台、同架构、版本更低的节点提供安装包；形态不可分发 / 尚未备妥包时不声明。绿色版（portable / AppImage）机制上同样适用，本期实现聚焦 nsis / deb。**`enc1` 传输加密**（见 §13）——声明者接受 `enc` 加密信封与 TCP `enc-hello` 连接级加密，并必须在 profile 里带上合法 `pubkey`；未声明者一切照旧明文，能力逐对端判定，没有全局开关。
 
 ## 4. 报文信封（UDP 与 TCP 控制帧通用）
 
@@ -86,6 +87,7 @@
 | `share` | 单播 | UDP/TCP | 共享文件柜控制：list / list-ok / get / deny（见 §8.2；`list-ok` 常超 UDP 上限，走既有 TCP 控制帧兜底） |
 | `group` | 单播 | UDP | 群元数据：info / need（见 §7.4） |
 | `avatar` | 单播 | UDP/TCP | 自定义头像按 SHA-256 请求 / 返回 / 无数据提示（见 §7.5） |
+| `enc` | 单播 | UDP/TCP | 加密信封外壳：`{nonce, ct}` 内是另一条完整信封，类型由密文决定（见 §13） |
 
 ## 6. 发现、在线与跨网段
 
@@ -466,6 +468,8 @@ screen-next(seq=2) ────────────→ 再采样；始终最
 | SCAN_RANGES_AUTO_RATE | 约 16 地址/s；在线 >50 时约 10% 节点参与 | 防止多客户端同时扫同一网段 |
 | PEER_CACHE_TTL | 7 天 | 启动单播探测范围 |
 | DEDUP_TTL | 24 h | 已收 id 去重窗口 |
+| ENC_MAX_RECORD | 1 MiB | 加密记录明文长度上限（§13.2） |
+| ENC_SALT_BYTES | 16 B | `enc-hello` 每连接随机 salt |
 | RECALL_WINDOW | 5 min | 自己文本 / PK / 图片 / 未完成文件可撤回窗口（决议 #63/#188，原 2 min） |
 | NUDGE_MIN_INTERVAL | 15 s | 同一对端两次窗口震动的最小间隔（决议 #109） |
 | NUDGE_RATE_WINDOW / MAX | 60 s / 2 次 | 同一对端发送端与接收端各自限流（决议 #109） |
@@ -596,6 +600,8 @@ screen-next(seq=2) ────────────→ 再采样；始终最
 
 - 2026-09-18 决议 #317（应用 0.60.2）：发现丢包恢复、同版本资料乱序保护、dp1 定向探活、扫描统一调度与周期补排、网段来源校验和 gossip 错峰发送。信封 v:1 保持；probeId 为可选兼容字段。相同 profileRev 按同一发送端信封 ts 防旧包覆盖；同毫秒冲突/时钟回拨触发重新握手，匹配当前 probeId 的 alive 可确认该版本当前资料；确认时发生时钟回拨后，该版本后续变化仅接受关联应答，直到资料版本递增。旧端缺少关联应答时仅按时间戳尽力排序，完整恢复保证需双方升级。未知心跳/资料冲突握手每节点最短 10s、最多 1024 个在途请求，超时释放。
 
+- 2026-12-10 传输加密一期（enc1，见 §13）：`identity.json` 增加 X25519 长期密钥对，profile 增加可选 `pubkey`，caps 增加 `enc1`，报文类型增加 `enc`，TCP 帧型增加 `enc-hello`，库表迁移 v19 增加 `peers.pubkey` / `peers.pubkey_changed`。信封版本仍为 `v:1`；逐对端协商，未声明 `enc1` 或缺公钥的对端一律按既有明文通路收发，与旧版完全互通。发现报文、`ack` 与飞鸽/内网通兼容通道不改。
+
 
 ### PR #42 集成（决议 #318，v0.61.0）
 
@@ -608,3 +614,36 @@ screen-next(seq=2) ────────────→ 再采样；始终最
 ## 决议 #321：单聊引用回复（协议 v0.52，应用 0.66.0）
 
 `msg(kind:"text")` 新增可选 `replyTo`（源消息 ID 字符串，≤ `LIMITS.id`），与群聊 `group-text` 完全同规则：线上只传 ID，展示用的发送者与摘要由接收端在本地 `single:<from>` 会话内解析，防止伪造引用内容。单聊文本拒绝群专属字段，忽略未知可选字段。补发（`resend:true`）沿用原 `replyTo`。新增字段为可选，信封仍 `v:1`，不新增能力位、端口、库表或迁移；旧端按未知字段忽略，仅显示正文。
+
+## 13. 传输加密（enc1）
+
+一期只加密**内容**，不加密**元数据**：聊天正文、文件字节、屏幕画面在链路上不再是明文；谁在何时与谁通信、包大小与频率仍可从流量观察得到。发现报文、`ack`、IPMSG/飞鸽兼容通道与本机 SQLite 存储保持明文。
+
+### 13.1 报文层 `enc` 信封
+
+- **长期身份密钥**：`identity.json` 内新增 X25519 密钥对（公钥 base64 DER SPKI，私钥 base64 DER PKCS8）。老库缺字段时只补密钥，**不改 `nodeId`**；私钥永不出网。
+- **会话密钥**：`HKDF-SHA256(ECDH(本机私钥, 对端公钥), salt="teahouse-enc1", info="teahouse-enc1|{nodeId 小}|{nodeId 大}")` → 32 字节。双方各自派生，不需要握手，因此单向 UDP 报文也能加密。
+- **信封**：`{v, type:"enc", id, from, ts, payload:{nonce, ct}}`。外层复用内层的 `v/id/from/ts`，所以 ACK、去重与补发队列的锚点都不变。`nonce` 每包随机 12 字节，`ct` = AES-256-GCM 密文 + 16 字节 tag。
+- **AAD**：`enc1|{from}|{id}|{ts}`，把密文钉死在它声明的信封头上。内层解出后必须逐字段等于外层，且不得再嵌套 `enc`；否则整包丢弃。
+- **协商**：对端 `caps` 含 `enc1` 且 `profile.pubkey` 合法 → 加密；否则原样明文。逐对端判定，没有全局开关，混网不报错。
+- 不做前向保密：私钥泄露即可解密历史流量，这是"零握手"换来的代价。
+
+### 13.2 TCP 连接级记录层
+
+文件拉取、屏幕流与超长文本控制帧所在连接，若首帧为 `{"type":"enc-hello","from","to","salt"}`，整条连接切换为记录层加密：
+
+- 记录 = 4 字节大端密文长度 + 密文（含 16 字节 tag）；明文长度上限 `ENC_MAX_RECORD`。
+- `nonce = SHA256(salt | "c2s"/"s2c" | 计数器)[0..12]`，两个方向的计数器各自从 0 递增；`salt` 每次连接随机 16 字节，因此同一对密钥跨连接不会重用 nonce。
+- **AAD**：`encs1|{from}|{to}|{方向}|{计数器}|{明文长度}`。
+- 帧格式不变：控制帧与 `pull-ok` 之后的裸流都装在记录内部，`expectRaw` 零拷贝路径无需改动。
+- `enc-hello` 本身明文写出，由发起连接的一侧（拉取端 / 查看端）发送。协商一旦被拒（服务端返回 null、salt 长度不对、鉴权失败或长度越界）直接断链，绝不退回明文继续收。
+
+### 13.3 公钥钉扎
+
+- 首次见到某节点的公钥即钉扎进 `peers.pubkey`（迁移 v19）。空值不覆盖已钉扎的公钥，避免"降级为不声明"洗掉记录。
+- 此后公钥变化 → `peers.pubkey_changed = 1`：会话密钥按新公钥重算、通信不中断，界面在资料卡标注"密钥已变更"，并展示指纹（SHA-256 前 16 位十六进制，四段一组）供人工核对。
+- `PeerView` 增加 `encrypted / keyFingerprint / keyChanged` 三个字段供渲染层提示。
+
+### 13.4 与旧版互通
+
+信封版本仍为 `v:1`，`enc` 与 `enc-hello` 都是新增类型 / 帧型：旧端遇到未知 `type` 按既有规则忽略，遇到未知帧型会断链，因此加密连接只在双方都声明 `enc1` 时建立。旧端与新端之间的所有既有功能保持明文可用。

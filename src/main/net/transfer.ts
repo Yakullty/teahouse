@@ -8,13 +8,16 @@ import {
   PULL_IDLE_TIMEOUT,
   PULL_WAIT_HEARTBEAT,
   type DoneFrame,
+  type EncHelloFrame,
   type Envelope,
   type PullFrame,
   type PullOkFrame,
   type ScreenOpenFrame,
   type TcpFrame
 } from '../../shared/protocol'
-import { encodeFrame, FrameReader } from './frame'
+import { encodeFrame, FirstFrameReader, FrameReader, type FrameIO } from './frame'
+import { createEncSession, type EncSession } from './enc-stream'
+import { newSalt } from './crypto'
 
 // 文件传输数据面（protocol §8，拉取式）：
 // 发送方被动开 TCP 服务，按 pull 帧供流（边读边算 SHA-256）；
@@ -33,9 +36,11 @@ export interface OutgoingLookup {
   /** 超长文本 TCP 控制帧入口；返回 true 表示已接收并应 ACK */
   receiveMessage?: (env: Envelope, remoteAddress: string) => boolean
   /** 同一监听端口的屏幕连接：只在首帧分流，不占文件供流槽。 */
-  openScreen?: (socket: Socket, frame: ScreenOpenFrame) => ((frame: TcpFrame) => void) | null
+  openScreen?: (io: FrameIO, frame: ScreenOpenFrame) => ((frame: TcpFrame) => void) | null
   /** 对端是否声明 tw1（决议 #211）：只有声明者才能收 wait 帧，旧端遇未知帧型会断链 */
   supportsWait?: (peerId: string) => boolean
+  /** enc1 连接级加密（protocol §13.2）：首帧为 enc-hello 时返回会话密钥与发起方 id；null 拒绝 */
+  openEncrypted?: (hello: EncHelloFrame) => { key: Buffer; peerId: string } | null
 }
 
 export type ReadStreamFactory = (
@@ -228,6 +233,10 @@ export class TransferServer extends EventEmitter {
     const socketTransfers = new Set<string>()
     let firstFrame = true
     let screenFrames: ((frame: TcpFrame) => void) | null = null
+    /** enc1 连接级加密会话；首帧为 enc-hello 时建立，否则保持明文（protocol §13.2） */
+    let session: EncSession | null = null
+    let negotiating = true
+    const firstReader = new FirstFrameReader()
 
     const trackTransfer = (transferId: string): void => {
       if (socketTransfers.has(transferId)) return
@@ -235,8 +244,26 @@ export class TransferServer extends EventEmitter {
       this.activeTransfers.set(transferId, (this.activeTransfers.get(transferId) ?? 0) + 1)
     }
 
+    const writeOut = (data: Buffer, cb?: (error?: Error | null) => void): boolean =>
+      session ? session.write(data, cb) : socket.write(data, cb)
+    const io: FrameIO = {
+      write: (data, cb) => writeOut(data, cb),
+      end: (data) => {
+        writeOut(data)
+        socket.end()
+      },
+      destroy: () => socket.destroy(),
+      get destroyed() {
+        return socket.destroyed || session?.failed === true
+      },
+      get remoteAddress() {
+        return socket.remoteAddress
+      },
+      setNoDelay: (enable) => socket.setNoDelay(enable),
+      once: (event, listener) => socket.once(event, listener)
+    }
     const send = (frame: TcpFrame): void => {
-      socket.write(encodeFrame(frame))
+      writeOut(encodeFrame(frame))
     }
     const stopWaitHeartbeat = (): void => {
       if (!waitTimer) return
@@ -271,7 +298,7 @@ export class TransferServer extends EventEmitter {
         if (firstFrame && frame.type === 'screen-open') {
           firstFrame = false
           socket.setTimeout(0)
-          screenFrames = this.lookup.openScreen?.(socket, frame) ?? null
+          screenFrames = this.lookup.openScreen?.(io, frame) ?? null
           if (!screenFrames) socket.destroy()
           return
         }
@@ -333,7 +360,7 @@ export class TransferServer extends EventEmitter {
             const data = asBuffer(chunk)
             sentBytes += data.length
             this.emit('progress', pull.transferId, data.length, currentFile.fileId, offset + sentBytes)
-            if (!socket.write(data) && !waitingDrain) {
+            if (!writeOut(data) && !waitingDrain) {
               waitingDrain = true
               stream.pause()
               socket.once('drain', () => {
@@ -346,7 +373,7 @@ export class TransferServer extends EventEmitter {
             stopWaitHeartbeat()
             if (socket.destroyed) return
             if (sentBytes !== len) { socket.destroy(); return }
-            socket.write(encodeFrame({ type: 'done', fileId: currentFile.fileId, sha256 } satisfies DoneFrame), (error) => {
+            writeOut(encodeFrame({ type: 'done', fileId: currentFile.fileId, sha256 } satisfies DoneFrame), (error) => {
               // 只在完整字节和校验帧写出后记账；服务层按 fileId 去重、汇总整次传输。
               if (!error) this.emit('file-served', pull.transferId, currentFile.fileId)
             })
@@ -411,6 +438,43 @@ export class TransferServer extends EventEmitter {
 
     socket.on('data', (chunk) => {
       try {
+        if (negotiating) {
+          const result = firstReader.feed(chunk)
+          if (result.state === 'pending') return
+          negotiating = false
+          if (result.state === 'error') {
+            socket.destroy()
+            return
+          }
+          if (result.frame.type === 'enc-hello') {
+            const negotiated = this.lookup.openEncrypted?.(result.frame) ?? null
+            if (!negotiated) {
+              socket.destroy()
+              return
+            }
+            session = createEncSession({
+              write: (buf, cb) => socket.write(buf, cb),
+              key: negotiated.key,
+              salt: Buffer.from(result.frame.salt, 'base64'),
+              from: result.frame.from,
+              to: result.frame.to,
+              inbound: 'c2s',
+              onError: () => socket.destroy()
+            })
+            if (result.rest.length > 0) {
+              for (const piece of session.feed(result.rest)) reader.feed(piece)
+            }
+            return
+          }
+          // 明文连接：把首帧原样回放给 FrameReader，保持既有首帧分流逻辑
+          reader.feed(result.raw)
+          if (result.rest.length > 0) reader.feed(result.rest)
+          return
+        }
+        if (session) {
+          for (const piece of session.feed(chunk)) reader.feed(piece)
+          return
+        }
         reader.feed(chunk)
       } catch {
         socket.destroy()
@@ -467,6 +531,8 @@ export interface PullOptions {
   idleTimeoutMs?: number
   /** 只有发送端声明 tw1 才能接收预哈希 wait；未知能力按旧端处理。 */
   supportsWait?: boolean
+  /** enc1 连接级加密（protocol §13.2）：连接后先发 enc-hello，之后整条连接走加密记录层 */
+  enc?: { key: Buffer; peerId: string }
   /** 测试注入：预哈希保活间隔与读取流。 */
   waitHeartbeatMs?: number
   openReadStream?: ReadStreamFactory
@@ -506,6 +572,9 @@ export function pullTransfer(opts: PullOptions): Promise<void> {
       finishing: boolean
     } | null = null
     let settled = false
+    /** 当前连接的唯一写出入口：加密连接走记录层，明文连接直写 socket */
+    let writeOut: (data: Buffer, cb?: (error?: Error | null) => void) => boolean = () => false
+    let helloFrame: EncHelloFrame | null = null
     /** 写盘背压 pause 后，文件切换时 end() 可能吞掉 drain，须显式 resume */
     let socketPaused = false
     let preparingStream: ReturnType<ReadStreamFactory> | null = null
@@ -580,7 +649,7 @@ export function pullTransfer(opts: PullOptions): Promise<void> {
       if (!canContinue()) return
       const plan = queue.shift()
       if (!plan) {
-        socket.write(encodeFrame({ type: 'finish', transferId: opts.transferId }))
+        writeOut(encodeFrame({ type: 'finish', transferId: opts.transferId }))
         succeed()
         return
       }
@@ -641,7 +710,7 @@ export function pullTransfer(opts: PullOptions): Promise<void> {
           finishing: false
         }
         current.stream.on('error', error => fail('write-error', error))
-        socket.write(
+        writeOut(
           encodeFrame({
             type: 'pull',
             from: opts.selfId,
@@ -658,9 +727,9 @@ export function pullTransfer(opts: PullOptions): Promise<void> {
       if (!canContinue()) return
       if (opts.supportsWait) {
         // 首个 wait 把发送端的 15 秒握手空闲切到 60 秒；后续心跳覆盖慢预哈希。
-        socket.write(encodeFrame({ type: 'wait' }))
+        writeOut(encodeFrame({ type: 'wait' }))
         prepareHeartbeat = setInterval(() => {
-          if (canContinue()) socket.write(encodeFrame({ type: 'wait' }))
+          if (canContinue()) writeOut(encodeFrame({ type: 'wait' }))
         }, positiveLimit(opts.waitHeartbeatMs, PULL_WAIT_HEARTBEAT))
       } else {
         // 旧端不识别 wait：先关闭空闲连接，预哈希完成再连接拉取。
@@ -767,9 +836,37 @@ export function pullTransfer(opts: PullOptions): Promise<void> {
       opts.cancelRef.socket = connection
       connection.setNoDelay(true)
       const reader = createReader(connection)
+      let session: EncSession | null = null
+      if (opts.enc) {
+        const salt = newSalt()
+        helloFrame = {
+          type: 'enc-hello',
+          from: opts.selfId,
+          to: opts.enc.peerId,
+          salt: salt.toString('base64')
+        }
+        session = createEncSession({
+          write: (buf, cb) => connection.write(buf, cb),
+          key: opts.enc.key,
+          salt,
+          from: opts.selfId,
+          to: opts.enc.peerId,
+          inbound: 's2c',
+          onError: () => { if (connection === socket) fail('enc-record') }
+        })
+      } else {
+        helloFrame = null
+      }
+      writeOut = (data, cb) => (session ? session.write(data, cb) : connection.write(data, cb))
       connection.on('data', chunk => {
         if (connection !== socket || !canContinue()) return
-        try { reader.feed(chunk) } catch (error) { fail('invalid-data', error) }
+        try {
+          if (session) {
+            for (const piece of session.feed(chunk)) reader.feed(piece)
+          } else {
+            reader.feed(chunk)
+          }
+        } catch (error) { fail('invalid-data', error) }
       })
       connection.on('timeout', () => { if (connection === socket) fail('timeout') })
       connection.on('error', error => { if (connection === socket) fail('socket-error', error) })
@@ -783,6 +880,8 @@ export function pullTransfer(opts: PullOptions): Promise<void> {
       connection.connect({ host: opts.host, port: opts.port }, () => {
         if (connection !== socket || !canContinue()) return
         phase('connected')
+        // enc-hello 是握手帧本身，必须明文写出；其后的所有帧才走加密记录层
+        if (helloFrame) connection.write(encodeFrame(helloFrame))
         ready()
       })
     }

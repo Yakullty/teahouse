@@ -3,10 +3,11 @@ import {
   AVATAR_MAX_BYTES,
   MSG_TYPES,
   type AvatarPayload,
+  type EncHelloFrame,
   type TcpFrame
 } from '../../shared/protocol'
 import { makeEnvelope } from './codec'
-import { FrameReader, encodeFrame } from './frame'
+import { decodeTcpFrameObject, FirstFrameReader, FrameReader, encodeFrame } from './frame'
 
 const SHA256 = 'a'.repeat(64)
 
@@ -158,3 +159,57 @@ describe('FrameReader', () => {
     expect(errors).toEqual(['bad-frame-shape'])
   })
 })
+
+describe('enc-hello 握手帧与首帧读取', () => {
+  const hello: EncHelloFrame = { type: 'enc-hello', from: 'node-a', to: 'node-b', salt: Buffer.alloc(16, 7).toString('base64') }
+
+  it('合法握手帧解析，多余字段与错长度 salt 拒绝', () => {
+    expect(decodeTcpFrameObject(hello)).toEqual(hello)
+    expect(decodeTcpFrameObject({ ...hello, extra: 1 })).toBeNull()
+    expect(decodeTcpFrameObject({ ...hello, salt: Buffer.alloc(15, 7).toString('base64') })).toBeNull()
+    expect(decodeTcpFrameObject({ ...hello, salt: 'not-base64!!' })).toBeNull()
+    expect(decodeTcpFrameObject({ ...hello, to: '' })).toBeNull()
+  })
+
+  it('握手帧进入 FrameReader 时按普通帧回调', () => {
+    const frames: TcpFrame[] = []
+    const reader = new FrameReader((frame) => frames.push(frame), () => undefined, () => undefined)
+    reader.feed(encodeFrame(hello))
+    expect(frames).toEqual([hello])
+  })
+
+  it('FirstFrameReader 只取首帧并交回剩余字节', () => {
+    const rest = encodeFrame({ type: 'finish', transferId: 't1' })
+    const reader = new FirstFrameReader()
+    expect(reader.feed(encodeFrame(hello).subarray(0, 3))).toEqual({ state: 'pending' })
+    const result = reader.feed(Buffer.concat([encodeFrame(hello).subarray(3), rest]))
+    expect(result.state).toBe('frame')
+    if (result.state !== 'frame') return
+    expect(result.frame).toEqual(hello)
+    expect(result.raw.length).toBe(4 + Buffer.byteLength(JSON.stringify(hello)))
+    expect(result.rest.equals(rest)).toBe(true)
+    // 已定论后不再产出结果
+    expect(reader.feed(rest)).toEqual({ state: 'pending' })
+  })
+
+  it('FirstFrameReader 对畸形首帧给出可判定的错误', () => {
+    const tooLong = Buffer.alloc(8)
+    tooLong.writeUInt32BE(64 * 1024 + 1, 0)
+    expect(new FirstFrameReader().feed(tooLong)).toEqual({ state: 'error', reason: 'bad-frame-length' })
+
+    const notJson = Buffer.concat([lengthPrefixed(5), Buffer.from('not-json'.slice(0, 5))])
+    expect(new FirstFrameReader().feed(notJson).state).toBe('error')
+
+    const badShape = lengthPrefixed(2)
+    expect(new FirstFrameReader().feed(Buffer.concat([badShape, Buffer.from('{}')]))).toEqual({
+      state: 'error',
+      reason: 'bad-frame-shape'
+    })
+  })
+})
+
+function lengthPrefixed(bodyLength: number): Buffer {
+  const head = Buffer.alloc(4)
+  head.writeUInt32BE(bodyLength)
+  return head
+}

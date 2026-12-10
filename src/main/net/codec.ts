@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   AVATAR_MAX_BYTES,
+  ENC_MAX_RECORD,
   isScreenSessionId,
   isScreenToken,
   SCREEN_REJECT_REASONS,
@@ -26,6 +27,7 @@ import {
   UPDATE_PACKAGE_MAX_BYTES,
   type AckPayload,
   type AvatarPayload,
+  type EncPayload,
   type Envelope,
   type FileCtlOffer,
   type FileCtlPayload,
@@ -44,6 +46,7 @@ import { isAvatarHash } from '../../shared/protocol'
 import { PEERS_PER_PACKET } from '../../shared/protocol'
 import { isPkGame, isPkRef } from '../../shared/pk'
 import { normalizeCidr } from './cidr'
+import { ENC_NONCE_BYTES, ENC_TAG_BYTES, isValidPublicKey } from './crypto'
 
 // 信封编解码 + 入站校验（protocol §1/§4）：
 // 一切来自网络的报文按不可信输入处理 —— 字段白名单、类型、长度全检；
@@ -108,6 +111,8 @@ export function validateProfile(p: unknown): p is Profile {
   if (!isStrAllowEmpty(p.ver, LIMITS.ver)) return false
   if (!Array.isArray(p.caps) || p.caps.length > LIMITS.caps) return false
   if (!p.caps.every((c) => typeof c === 'string' && c.length <= LIMITS.capItem)) return false
+  // enc1 公钥：缺省（旧端）放行；出现则必须是合法 X25519 SPKI，否则整份资料作废
+  if (p.pubkey !== undefined && !isValidPublicKey(p.pubkey)) return false
   return true
 }
 
@@ -460,6 +465,15 @@ function validatePayload(type: string, payload: unknown, textLimit = TEXT_UDP_LI
     }
     case MSG_TYPES.exit:
       return isRecord(payload)
+    case MSG_TYPES.enc: {
+      // 加密信封外壳（protocol §13）：只校验形状，密文长度上界由 ENC_MAX_RECORD 兜底
+      if (!isRecord(payload)) return false
+      const e = payload as Partial<EncPayload>
+      return (
+        isBase64Bytes(e.nonce, ENC_NONCE_BYTES, ENC_NONCE_BYTES) &&
+        isBase64Bytes(e.ct, ENC_TAG_BYTES, ENC_MAX_RECORD + ENC_TAG_BYTES)
+      )
+    }
     default:
       return isRecord(payload)
   }
@@ -496,6 +510,15 @@ function isStrictBase64(value: string): boolean {
   if (value.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) return false
   const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0
   return Buffer.from(value, 'base64').length === (value.length / 4) * 3 - padding
+}
+
+/** 规范 base64 + 解码后字节数落在 [minBytes, maxBytes] 内 */
+function isBase64Bytes(value: unknown, minBytes: number, maxBytes: number): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length % 4 !== 0) return false
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(value)) return false
+  const bytes = Buffer.from(value, 'base64')
+  if (bytes.length < minBytes || bytes.length > maxBytes) return false
+  return bytes.toString('base64') === value
 }
 
 export function decode(buf: Buffer): DecodeResult {

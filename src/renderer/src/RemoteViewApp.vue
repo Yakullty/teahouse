@@ -239,7 +239,7 @@ window.addEventListener('beforeunload', cleanup, { once: true })
   <main v-if="state" class="remote" :class="{ sharing: sharer, compact }">
     <header class="toolbar">
       <span class="screen-icon" aria-hidden="true"><PantryIcon name="screen" :size="20" /></span>
-      <div class="identity" :title="`${state.peerName} · ${state.peerIp}${sourceName ? ' · ' + sourceName : ''}`"><strong>{{ compact ? (state.phase === 'active' ? tr('正在共享屏幕') : tr('正在准备屏幕连接…')) : tr('屏幕协助') }}</strong><span>{{ state.peerName }}<template v-if="!compact"> · {{ state.peerIp }}</template></span></div>
+      <div class="identity" :title="`${state.peerName}${sourceName ? ' · ' + sourceName : ''}`"><strong>{{ compact ? (state.phase === 'active' ? tr('正在共享屏幕') : tr('正在准备屏幕连接…')) : tr('屏幕协助') }}</strong><span>{{ state.peerName }}</span></div>
       <button v-if="state.phase !== 'awaiting-consent'" class="stop" @click="stop">{{ state.phase === 'requesting' || state.phase === 'preparing' ? tr('取消') : sharer ? tr('停止共享') : tr('结束查看') }}</button>
     </header>
     <section v-if="sharer && state.phase === 'awaiting-consent'" class="consent" aria-live="polite">

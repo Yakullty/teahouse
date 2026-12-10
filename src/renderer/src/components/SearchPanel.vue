@@ -125,7 +125,7 @@ async function openHit(convId: string, seq: number, msgId: string): Promise<void
             <span class="t"
               >{{ peerName(p) }}<em v-if="!p.online" class="off">{{ tr('· 离线') }}</em></span
             >
-            <span class="s">{{ [p.company, p.dept, p.team].filter(Boolean).join(' / ') || p.ip }}</span>
+            <span v-if="[p.company, p.dept, p.team].filter(Boolean).length" class="s">{{ [p.company, p.dept, p.team].filter(Boolean).join(' / ') }}</span>
           </span>
         </button>
       </template>

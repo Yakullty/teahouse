@@ -23,6 +23,8 @@ interface PeerRow {
   profile_rev: number
   caps: string
   ver: string
+  pubkey: string
+  pubkey_changed: number
   first_seen: number
   last_seen: number
 }
@@ -36,16 +38,17 @@ export class PeersRepo {
   private readonly selectAllStmt: DatabaseT.Statement
   private readonly remarkStmt: DatabaseT.Statement
   private readonly remarksAllStmt: DatabaseT.Statement
+  private readonly keyStatesStmt: DatabaseT.Statement
   private readonly upsertManyTx: (records: PeerRecord[]) => void
 
   constructor(db: DatabaseT.Database) {
     this.upsertStmt = db.prepare(`
       INSERT INTO peers (
         node_id, nick, company, dept, team, avatar, avatar_hash, host, platform,
-        ip, udp_port, tcp_port, profile_rev, caps, ver, first_seen, last_seen
+        ip, udp_port, tcp_port, profile_rev, caps, ver, pubkey, first_seen, last_seen
       ) VALUES (
         @nodeId, @nick, @company, @dept, @team, @avatar, @avatarHash, @host, @platform,
-        @ip, @udpPort, @tcpPort, @profileRev, @caps, @ver, @now, @lastSeen
+        @ip, @udpPort, @tcpPort, @profileRev, @caps, @ver, @pubkey, @now, @lastSeen
       )
       ON CONFLICT(node_id) DO UPDATE SET
         nick = excluded.nick, company = excluded.company, dept = excluded.dept,
@@ -53,7 +56,13 @@ export class PeersRepo {
         host = excluded.host,
         platform = excluded.platform, ip = excluded.ip, udp_port = excluded.udp_port,
         tcp_port = excluded.tcp_port, profile_rev = excluded.profile_rev,
-        caps = excluded.caps, ver = excluded.ver, last_seen = excluded.last_seen
+        caps = excluded.caps, ver = excluded.ver, last_seen = excluded.last_seen,
+        pubkey_changed = CASE
+          WHEN peers.pubkey != '' AND excluded.pubkey != '' AND peers.pubkey != excluded.pubkey THEN 1
+          ELSE peers.pubkey_changed
+        END,
+        -- 空值（旧端或资料降级）不得清空已钉扎的公钥，否则可被用来洗掉变更记录
+        pubkey = CASE WHEN excluded.pubkey = '' THEN peers.pubkey ELSE excluded.pubkey END
     `) // remark 与 first_seen 不被覆盖：备注是本地资产，首次见面时间只写一次
 
     this.selectAllStmt = db.prepare('SELECT * FROM peers ORDER BY last_seen DESC')
@@ -66,6 +75,7 @@ export class PeersRepo {
     this.remarksAllStmt = db.prepare(
       "SELECT node_id, remark FROM peers WHERE remark IS NOT NULL AND remark != ''"
     )
+    this.keyStatesStmt = db.prepare('SELECT node_id, pubkey, pubkey_changed FROM peers')
 
     this.upsertManyTx = db.transaction((records: PeerRecord[]) => {
       for (const record of records) this.upsertOne(record)
@@ -90,6 +100,7 @@ export class PeersRepo {
       profileRev: p.profileRev,
       caps: JSON.stringify(p.caps),
       ver: p.ver,
+      pubkey: p.pubkey ?? '',
       now: Date.now(),
       lastSeen: record.lastSeen
     })
@@ -106,6 +117,12 @@ export class PeersRepo {
   loadRemarks(): Map<string, string> {
     const rows = this.remarksAllStmt.all() as Array<{ node_id: string; remark: string }>
     return new Map(rows.map((r) => [r.node_id, r.remark]))
+  }
+
+  /** enc1 公钥钉扎状态（protocol §13.3）：changed 表示曾见过另一把公钥。 */
+  loadKeyStates(): Map<string, { pubkey: string; changed: boolean }> {
+    const rows = this.keyStatesStmt.all() as Array<{ node_id: string; pubkey: string; pubkey_changed: number }>
+    return new Map(rows.map((r) => [r.node_id, { pubkey: r.pubkey, changed: r.pubkey_changed === 1 }]))
   }
 
   /** 全量载入为离线记录（在线态由网络层实时判定，不持久化） */
@@ -132,7 +149,8 @@ export class PeersRepo {
         platform: toPlatform(row.platform),
         tcpPort: row.tcp_port,
         ver: row.ver,
-        caps
+        caps,
+        pubkey: row.pubkey || undefined
       }
       return {
         profile,

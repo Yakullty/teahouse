@@ -18,7 +18,10 @@ function peer(nodeId: string, company: string, dept = '', team = '', online = fa
     online,
     lastSeen: 0,
     ver: '1',
-    caps: []
+    caps: [],
+    encrypted: false,
+    keyFingerprint: '',
+    keyChanged: false
   }
 }
 

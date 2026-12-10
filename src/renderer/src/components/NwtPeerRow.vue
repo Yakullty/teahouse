@@ -26,7 +26,7 @@ defineEmits<{ open: [ip: string] }>()
         <span v-if="lastAt" class="conv-time">{{ listTime(lastAt) }}</span>
       </span>
       <span class="line">
-        <span class="sub">{{ notice ? tr(nwtNoticeText[notice]) : summary || (isNwtGroup(peer) ? (peer.state === 'invited' ? tr('群邀请') : tr('{0} 位成员', { 0: peer.members.length })) : peer.profilePending ? tr('等待资料') : peer.ip) }}</span>
+        <span class="sub">{{ notice ? tr(nwtNoticeText[notice]) : summary || (isNwtGroup(peer) ? (peer.state === 'invited' ? tr('群邀请') : tr('{0} 位成员', { 0: peer.members.length })) : peer.profilePending ? tr('等待资料') : peer.group) }}</span>
         <span v-if="unread" class="badge" :class="{ muted }" role="img" :aria-label="tr('{0} 条未读消息', { 0: unread })">{{ unread > 99 ? '99+' : unread }}</span>
       </span>
     </span>

@@ -48,7 +48,8 @@ Profiles carried by `entry`, `alive`, and `profile` include:
   "host": "alex-pc",
   "platform": "win",
   "tcpPort": 17879,
-  "caps": ["grp1", "img1", "shr1"]
+  "caps": ["grp1", "img1", "shr1"],
+  "pubkey": "MCowBQYDK2VwAyEA…"   // X25519 public key (base64 DER SPKI), present when enc1 is advertised (§13)
 }
 ```
 
@@ -68,6 +69,7 @@ Known capability tokens:
 | `ta1` | Receiver delivery/failure results via reliable `file-ctl` (`CAPS.transferAck`, issue #48) |
 | `shr1` | Shared file-cabinet control and transfer purposes |
 | `upd1` | This installed instance can provide a matching local update package |
+| `enc1` | Accepts the `enc` envelope and the TCP `enc-hello` record layer; requires a valid `pubkey` (§13) |
 
 Unknown tokens are ignored. `shr1` describes protocol support and does not grant access; the sharing peer evaluates its local permissions for every operation.
 
@@ -111,6 +113,7 @@ UDP messages and framed TCP control messages use one envelope:
 | `share` | unicast | UDP/TCP | File-cabinet list/get/deny control |
 | `group` | unicast | UDP | Group metadata info/need |
 | `avatar` | unicast | UDP/TCP | Content-addressed avatar request/data/miss |
+| `enc` | unicast | UDP/TCP | Encrypted envelope: `{nonce, ct}` wraps another complete envelope whose type is hidden inside (§13) |
 
 Reliable control types use the same ACK/retry behavior. Large `msg`, `share`, and other eligible envelopes use the existing TCP control-frame fallback.
 
@@ -386,6 +389,7 @@ Measure 100ms between sampling starts. After consuming a frame, wait only the re
 | Cabinet get selections | 64 |
 | Cabinet request/auth timeout | 8s / 60s |
 | Cabinet upload maximum | 2 GiB |
+| Encrypted record maximum / hello salt | 1 MiB / 16 B (§13.2) |
 
 ## 10. Security and evolution checklist
 
@@ -398,6 +402,8 @@ Measure 100ms between sampling starts. After consuming a frame, wait only the re
 - Keep the main protocol independent from the paused Neiwangtong adapter described in [nwt-compat-design.md](nwt-compat-design.md).
 
 ## 11. Change record
+
+- **2026-12-10, transport encryption phase one (`enc1`, see §13):** `identity.json` gains an X25519 key pair, profiles gain an optional `pubkey`, `caps` gain `enc1`, the envelope types gain `enc`, TCP frames gain `enc-hello`, and SQLite migration v19 adds `peers.pubkey` / `peers.pubkey_changed`. The envelope version stays `v:1`; negotiation is per peer, so anything without `enc1` or without a usable public key keeps using the existing plaintext path. Discovery, `ack` and the IPMSG/Neiwangtong compatibility planes are untouched.
 
 - **2026-09-16, #308, design only:** reserve §8.3 screen sessions, `rv1/rvs1`, demand-driven JPEG frames on the existing TCP listener, grants, backpressure, and validation/deadlines. Nothing is implemented or advertised; application **v0.57.0** and current wire behavior remain unchanged.
 
@@ -434,3 +440,38 @@ Official repository, download, issue and source links remain skyjt/teahouse; for
 ## Decision #321: private-chat reply-to (protocol v0.52, application 0.66.0)
 
 `msg(kind:"text")` gains an optional `replyTo` source-message-ID string with exactly the group rules: only the ID travels on the wire, and the receiving side resolves sender name and summary inside the local `single:<from>` conversation so quote content cannot be spoofed. Private texts reject group-only fields and ignore unknown optional fields. Resends (`resend:true`) reuse the stored `replyTo`. Envelopes stay at `v:1`; no capability, port, table, or migration is added, and older peers ignore the unknown field.
+
+## 13. Transport encryption (enc1)
+
+Section numbers follow the canonical Chinese document ([protocol.md](../protocol.md)).
+
+Phase one protects **content**, not **metadata**: message text, file bytes and screen frames are no longer readable on the wire, while who talks to whom, when, and how much traffic stays observable. Discovery, `ack`, the IPMSG/FeiQ compatibility plane and the local SQLite store remain plaintext.
+
+### 13.1 The `enc` envelope
+
+- **Long-term identity key**: an X25519 key pair in `identity.json` (public key as base64 DER SPKI, private key as base64 DER PKCS8). Loading an older file adds the keys but never changes `nodeId`; the private key never leaves the machine.
+- **Session key**: `HKDF-SHA256(ECDH(own private key, peer public key), salt="teahouse-enc1", info="teahouse-enc1|{lower nodeId}|{higher nodeId}")` → 32 bytes. Both sides derive it independently, so there is no handshake and single-datagram UDP messages can be encrypted.
+- **Envelope**: `{v, type:"enc", id, from, ts, payload:{nonce, ct}}`. The outer header reuses the inner `v/id/from/ts`, so ACK matching, deduplication and the resend queue keep working unchanged. `nonce` is 12 random bytes per envelope; `ct` is AES-256-GCM ciphertext plus its 16-byte tag.
+- **AAD**: `enc1|{from}|{id}|{ts}` binds the ciphertext to the header it claims. The decoded inner envelope must match the outer field by field and may not nest another `enc`; otherwise the packet is dropped.
+- **Negotiation**: traffic is encrypted only when the peer advertises `enc1` in `caps` and carries a valid `profile.pubkey`; everything else stays plaintext. The decision is per peer and there is no global switch.
+- There is no forward secrecy: a leaked identity key decrypts recorded traffic. That is the price of a handshake-free design.
+
+### 13.2 Per-connection record layer (TCP)
+
+File pulls, screen streams and oversized control frames switch the whole connection to a record layer when its first frame is `{"type":"enc-hello","from","to","salt"}`:
+
+- A record is a 4-byte big-endian ciphertext length followed by the ciphertext (including the 16-byte tag); plaintext size is capped by `ENC_MAX_RECORD`.
+- `nonce = SHA256(salt | "c2s"/"s2c" | counter)[0..12]`, with a separate counter per direction starting at 0. `salt` is 16 random bytes per connection, so the same key pair never reuses a nonce across connections.
+- **AAD**: `encs1|{from}|{to}|{direction}|{counter}|{plaintext length}`.
+- Frame format is unchanged: control frames and the raw bytes after `pull-ok` live inside records, so the zero-copy `expectRaw` path needs no modification.
+- `enc-hello` itself is written in plaintext by the connecting side (the receiver or viewer). If negotiation is refused, or a record fails authentication or exceeds the length bound, the connection is closed rather than silently downgraded.
+
+### 13.3 Public key pinning
+
+- The first public key seen for a node is pinned in `peers.pubkey` (migration v19). An empty value never overwrites an existing pin, so dropping the claim cannot erase the record.
+- A later change sets `peers.pubkey_changed = 1`: the session key is re-derived from the new key and the conversation keeps working, while the profile card flags "Key changed" and shows the fingerprint (first 16 hex digits of SHA-256, grouped in fours) for manual verification.
+- `PeerView` gains `encrypted`, `keyFingerprint` and `keyChanged` for the renderer.
+
+### 13.4 Interoperability
+
+The envelope version stays `v:1`; `enc` and `enc-hello` are added message type and frame type. Older builds ignore unknown types, and unknown frame types close the connection, which is why an encrypted connection is only ever established between two peers that both advertise `enc1`. All existing features keep working in plaintext between old and new builds.

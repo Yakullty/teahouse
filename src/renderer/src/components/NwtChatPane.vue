@@ -489,9 +489,8 @@ function onKey(event: KeyboardEvent): void {
           {{ group.state === 'invited' ? tr('群邀请') : group.state === 'waiting' ? tr('等待群主同步成员名单') : memberSummary }}
           <template v-if="group.pendingInvitations"> · {{ tr('{0} 人待接受邀请', { 0: group.pendingInvitations }) }}</template>
         </span>
-        <span v-else class="subtitle" :title="direct?.ip">
+        <span v-else class="subtitle">
           <span class="state-word" :class="{ on: peer.online }">{{ direct?.profilePending ? tr('等待资料') : direct?.presencePending || view.starting && knownDirect ? tr('待确认') : peer.online ? tr('在线') : tr('离线') }}</span>
-          <template v-if="direct?.ip"> · {{ direct.ip }}</template>
         </span>
       </div>
       <button v-if="group?.state === 'joined'" class="roster-button icon-control" type="button" :disabled="attachmentsSending"

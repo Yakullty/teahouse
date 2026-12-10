@@ -180,6 +180,7 @@ import { PeerRegistry } from './net/peer-registry'
 import { Discovery, type ManualPeer } from './net/discovery'
 import { RangeSync } from './net/range-sync'
 import { Messenger } from './net/messenger'
+import { PeerCrypto, profileEncryption, type EncContext } from './net/enc'
 import { PeerClock } from './net/peer-clock'
 import { makeEnvelope } from './net/codec'
 import { ChatService } from './services/chat'
@@ -321,6 +322,10 @@ if (!gotLock) {
   let registry: PeerRegistry | null = null
   let messenger: Messenger | null = null
   const remarks = new Map<string, string>()
+  /** enc1 公钥钉扎（TOFU）：本会话内的 (节点, 公钥, 是否变更) 视图 */
+  const pinnedKeys = new Map<string, { pubkey: string; changed: boolean }>()
+  let peerCrypto: PeerCrypto | null = null
+  let encContext: EncContext | null = null
   let db: AppDatabase | null = null
   let peersRepo: PeersRepo | null = null
   let persistTimer: ReturnType<typeof setTimeout> | null = null
@@ -1033,6 +1038,7 @@ if (!gotLock) {
   }
 
   function toPeerView(record: PeerRecord): PeerView {
+    const encView = profileEncryption(record.profile)
     return {
       nodeId: record.profile.nodeId,
       nick: record.profile.nick,
@@ -1048,7 +1054,25 @@ if (!gotLock) {
       online: record.online,
       lastSeen: record.lastSeen,
       ver: record.profile.ver,
-      caps: Array.isArray(record.profile.caps) ? record.profile.caps : []
+      caps: Array.isArray(record.profile.caps) ? record.profile.caps : [],
+      encrypted: encView.encrypted,
+      keyFingerprint: encView.fingerprint,
+      keyChanged: pinnedKeys.get(record.profile.nodeId)?.changed === true
+    }
+  }
+
+  /** 公钥钉扎观测（TOFU）：首次见面记录，之后变更只标记并由界面提示，不中断通信。 */
+  function observePeerKeys(records: PeerRecord[]): void {
+    for (const record of records) {
+      const nodeId = record.profile.nodeId
+      const pubkey = record.profile.pubkey ?? ''
+      if (!pubkey) continue
+      const pinned = pinnedKeys.get(nodeId)
+      if (!pinned) {
+        pinnedKeys.set(nodeId, { pubkey, changed: false })
+      } else if (pinned.pubkey !== pubkey) {
+        pinnedKeys.set(nodeId, { pubkey, changed: true })
+      }
     }
   }
 
@@ -1388,6 +1412,21 @@ if (!gotLock) {
     ]
     const udp = new UdpChannel({ port: udpPort, ...(process.env['PANTRY_SMOKE'] ? { bindAddress: '127.0.0.1', broadcastTargets: [] } : {}) })
     registry = new PeerRegistry(state.nodeId)
+    // enc1（protocol §13）：逐对端判定能力 + 公钥，会话密钥按需派生并缓存
+    peerCrypto = new PeerCrypto(state.nodeId, state.keys)
+    pinnedKeys.set(state.nodeId, { pubkey: state.keys.publicKey, changed: false })
+    encContext = {
+      canEncrypt: (peerId) => {
+        const record = registry?.get(peerId)
+        if (!record || peerId === state.nodeId) return false
+        return profileEncryption(record.profile).encrypted
+      },
+      sessionKey: (peerId) => {
+        const pubkey = registry?.get(peerId)?.profile.pubkey
+        if (!pubkey) return null
+        return peerCrypto?.keyFor(peerId, pubkey) ?? null
+      }
+    }
     // 时钟偏移矫正（决议 #65）：发现层观测各节点时钟差，chat/groups 显示时矫正到本机钟
     const peerClock = new PeerClock()
     discovery = new Discovery({ udp, registry, profile: state.profile, manualPeers: allManual, peerClock })
@@ -1426,13 +1465,19 @@ if (!gotLock) {
       groupRepo = new GroupRepo(db)
       registry.seed(peersRepo.loadAll()) // 历史联系人以离线态回灌（F-DISC-7）
       for (const [id, remark] of peersRepo.loadRemarks()) remarks.set(id, remark)
+      for (const [id, key] of peersRepo.loadKeyStates()) {
+        const previous = pinnedKeys.get(id)
+        pinnedKeys.set(id, { pubkey: key.pubkey || previous?.pubkey || '', changed: key.changed })
+      }
+      observePeerKeys(registry.values())
 
       messenger = new Messenger({
         udp,
         registry,
         selfId: state.nodeId,
         queue: new QueueRepo(db),
-        dedup: new DedupRepo(db)
+        dedup: new DedupRepo(db),
+        enc: encContext ?? undefined
       })
       messenger.on('incoming', (env: Envelope, source?: { address: string }) => {
         if (env.type === MSG_TYPES.update) handleUpdateRequest(env as Envelope<UpdateReqPayload>)
@@ -1450,7 +1495,8 @@ if (!gotLock) {
           const env = makeEnvelope(MSG_TYPES.screen, state.nodeId, payload)
           if (bestEffort) { messenger!.sendBestEffort(id, env); return Promise.resolve(true) }
           return messenger!.sendReliable(id, env, signal)
-        }
+        },
+        enc: encContext ?? undefined
       })
       const chatMessages = new MsgRepo(db)
       chatMessages.interruptScreenRecords()
@@ -1506,10 +1552,11 @@ if (!gotLock) {
 
       files = new FilesService({
         diagnostic: diagnostics.record,
-        openScreen: (socket, frame) => remoteView.service?.open(socket, frame) ?? null,
+        openScreen: (io, frame) => remoteView.service?.open(io, frame) ?? null,
         selfId: state.nodeId,
         messenger,
         registry,
+        enc: encContext ?? undefined,
         convRepo: new ConvRepo(db),
         msgRepo: new MsgRepo(db),
         transferRepo: new TransferRepo(db),
@@ -1627,7 +1674,11 @@ if (!gotLock) {
       if (!persistTimer) {
         persistTimer = setTimeout(() => {
           persistTimer = null
-          if (registry && peersRepo) peersRepo.upsertMany(registry.values())
+          if (registry && peersRepo) {
+            const records = registry.values()
+            observePeerKeys(records)
+            peersRepo.upsertMany(records)
+          }
         }, 1000)
       }
     })
@@ -3768,7 +3819,8 @@ if (!gotLock) {
       CAPS.transferAck,
       CAPS.groupRoles,
       CAPS.avatarImages,
-      CAPS.fileCabinet
+      CAPS.fileCabinet,
+      CAPS.enc1
     ], app.getPreferredSystemLanguages()[0] || app.getLocale())
     nwt = nativeAvailable && appState.config.nwtMode !== 'ipmsg' ? nativeNwt : legacyNwt
     nwt.replaceTargets(Array.isArray(appState.config.nwtTargets) ? appState.config.nwtTargets : [])

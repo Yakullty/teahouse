@@ -3,7 +3,7 @@ import { onMounted, onBeforeUnmount, ref } from 'vue'
 import { tr } from '../utils/i18n'
 import { isPlainEscape } from '../utils/escape'
 import PantryIcon from './PantryIcon.vue'
-defineProps<{ name: string; ip: string; busy: boolean }>()
+defineProps<{ name: string; busy: boolean }>()
 const emit = defineEmits<{ close: []; confirm: [] }>()
 const dialog = ref<HTMLDialogElement | null>(null)
 let previous: HTMLElement | null = null
@@ -21,7 +21,7 @@ function keydown(event: KeyboardEvent): void {
   <dialog ref="dialog" class="screen-confirm" aria-modal="true" aria-labelledby="screen-request-title"
     aria-describedby="screen-request-hint" @cancel.prevent="!busy && emit('close')" @keydown="keydown" @click.stop>
     <h3 id="screen-request-title"><PantryIcon name="screen" :size="20" />{{ tr('请求查看屏幕') }}</h3>
-    <p><strong>{{ name }}</strong><small>{{ ip }}</small></p>
+    <p><strong>{{ name }}</strong></p>
     <p id="screen-request-hint">{{ tr('对方同意并选择屏幕后才会开始共享。你只能查看画面，无法操作对方电脑；双方都可以随时结束。') }}</p>
     <div class="actions">
       <button autofocus :disabled="busy" @click="emit('close')">{{ tr('取消') }}</button>

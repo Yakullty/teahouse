@@ -90,8 +90,8 @@ Ungrouped
 
 - Company, department, and team are collapsible; empty levels are skipped.
 - Online peers sort first. Offline peers retain their row, use gray avatar/text, and show a gray status dot.
-- A persistent search filters notes, nickname, organization, IP, and other contexts defined by requirements.
-- A single click opens the complete contact profile in the content pane. It includes avatar, note/display name, status, organization, IP, hostname, platform, last-seen time, local-note editing, and a Send message action.
+- A persistent search filters notes, nickname and organization (decision #322: IP and hostname still match internally but are never shown).
+- A single click opens the complete contact profile in the content pane. It includes avatar, note/display name, status, organization, encryption state and key fingerprint, last-seen time, local-note editing, and a Send message action.
 - A double click opens the private chat and triggers the secondary liveness probe.
 - Discussion groups occupy a fixed section above organization trees.
 - A network icon and online count identify the Neiwangtong section above the organization tree. It starts collapsed and remembers its state during the session. Expand it to see people, group chats, or Find and manage contacts. Search opens a chat directly. Native Neiwangtong contacts show the custom photo published by their client, with their initial as the fallback.
@@ -100,7 +100,7 @@ Ungrouped
 
 ### 5.1 Header
 
-Private chat shows avatar/status dot, display name, and a complete single-line `status · IP` subtitle. Clicking the identity area opens a compact profile popover and note editor. Hover changes only the name color; the full hit target and keyboard focus ring remain.
+Private chat shows avatar/status dot, display name, and a `status · Encrypted` subtitle when both ends negotiate enc1. Clicking the identity area opens a compact profile popover and note editor. Hover changes only the name color; the full hit target and keyboard focus ring remain.
 
 Group chat shows a circular group avatar, name, and member count. The 84px chat header aligns with the list header: 32px drag space plus 52px content.
 
@@ -196,7 +196,7 @@ Scope follows [requirements](requirements.md#remote-view). Use an independent no
 
 - Add “View screen” to the private-chat header; omit it from groups. Hide it for legacy peers without `rv1`; disable with a specific reason for unavailable roles, offline peers, or busy sessions. Keep gray + “Offline” text rather than color alone.
 - Clicking first opens the explanation and target confirmation; no request IPC, network traffic or card occurs before Send request. Repeated clicks on an existing session locate it without creating a new request. Each request is a local system card updated through its lifecycle, without unread increments. Changing chats never retargets the session.
-- The sharer sees the viewer's local contact display name and IP, an explanation of view-only access to the selected screen, and “Choose screen” / “Decline”. Receipt alone does not enumerate or capture.
+- The sharer sees the viewer's local contact display name, an explanation of view-only access to the selected screen, and “Choose screen” / “Decline”. Receipt alone does not enumerate or capture.
 - Entering selection displays local screen thumbnails/names; the user selects a screen and explicitly starts sharing. Never silently accept the primary display. Show permission denial/cancel/failure; system dialogs remain inside the request deadline.
 - Open the always-on-top consent window with `showInactive`, including when main is hidden. Keep typing focus where it is; opening consent never starts capture. Duplicate/rate-limited invitations do not open another window.
 
@@ -204,8 +204,8 @@ Scope follows [requirements](requirements.md#remote-view). Use an independent no
 
 | Role | Presentation and behavior |
 |---|---|
-| Viewer | Independent resizable, non-modal window titled Screen assistance, with peer name and IP in the toolbar. Proportional image, fit, received-pixel 100%, local pan/scroll, and End. Fit initial bounds to the work area and permit maximize. No input forwarding, OCR, saving, or recording controls. |
-| Sharer | A 320×56 DIP always-on-top strip at the selected screen work-area edge, showing sharing status, viewer and Stop; full peer/IP/source details are available as a tooltip. Show connecting before active. Do not steal typing focus; do not allow minimizing away the stop entry. Close stops sharing, while chat remains usable. |
+| Viewer | Independent resizable, non-modal window titled Screen assistance, with the peer name in the toolbar. Proportional image, fit, received-pixel 100%, local pan/scroll, and End. Fit initial bounds to the work area and permit maximize. No input forwarding, OCR, saving, or recording controls. |
+| Sharer | A 320×56 DIP always-on-top strip at the selected screen work-area edge, showing sharing status, viewer and Stop; full peer/source details are available as a tooltip. Show connecting before active. Do not steal typing focus; do not allow minimizing away the stop entry. Close stops sharing, while chat remains usable. |
 
 The local sharing indicator may appear in transmitted images; do not promise cross-platform window exclusion. Validate source-pointer capture and never present the viewer's pointer as the sharer's operation position.
 
@@ -368,3 +368,9 @@ Official repository, download, issue and source links remain skyjt/teahouse; for
 The composer displays a compact inline preview between toolbar and text input. Responsive one/two-column cards show a 72px image thumbnail or existing file icon, truncated filename with tooltip, size, and an always visible accessible remove button. The list scrolls within 176px. A count and Cancel all action sit above it; the existing send button shows the attachment count. Existing theme tokens, keyboard send preference, IME protection, and focus rings apply. Failed items remain with feedback; conversation changes discard pending items. No modal or added animation.
 
 Implementation budget: the preview stays in the static App dependency graph to preserve the five-window entry contract. The App CSS budget increases from 116 to 119 KiB for the approximately 3 KiB preview styles. JS and bootstrap budgets are unchanged.
+
+## Hidden network fields (decision #322, 2026-12-10)
+
+In this build IP addresses, hostnames and platform names are no longer displayed anywhere: contact tree rows, the avatar profile card, the private-chat header and its compact popover, the contact profile page, global search and file-cabinet result rows, group member panels, the screen-assistance windows and request dialog, and the Neiwangtong compatibility lists. Those slots now show the encryption state (`Encrypted` / `Not encrypted` / `Key changed`) and the key fingerprint. This supersedes the IP / hostname / platform wording in decisions #81, #88, #113, #250, #301, #302, #304 and #310.
+
+Functionality that is kept without displaying anything: searching by IP or hostname still matches, the ports and CIDR ranges in Settings → Network, adding a colleague by IP address, the "Copy my IP address" action in the discovery pane, and the Neiwangtong target-address list. The wire format is unchanged — `host` and `platform` are still broadcast, just not rendered.

@@ -20,6 +20,7 @@ import {
   TABLE_TEXT_LIMIT_BYTES,
   UPDATE_PACKAGE_MAX_BYTES,
   type Envelope,
+  type EncHelloFrame,
   type FileCtlOffer,
   type FileCtlPayload,
   type FileCtlResult,
@@ -29,6 +30,7 @@ import {
 } from '../../shared/protocol'
 import type { FileRefView, MessageView, MsgStatusEvent, TableTextMeta, TransferView } from '../../shared/ipc'
 import { makeEnvelope } from '../net/codec'
+import type { EncContext } from '../net/enc'
 import type { Messenger } from '../net/messenger'
 import type { PeerRegistry } from '../net/peer-registry'
 import {
@@ -167,6 +169,8 @@ export interface FilesDeps {
   /** 展示名：用于默认接收子目录（备注优先可由 main 注入）。 */
   peerDisplayName?: (peerId: string) => string
   bindAddress?: string
+  /** enc1 加密上下文（protocol §13）：对端支持时文件数据面走连接级加密 */
+  enc?: EncContext
 }
 
 export class FilesService extends EventEmitter {
@@ -192,7 +196,8 @@ export class FilesService extends EventEmitter {
         },
         receiveMessage: (env, ip) => this.deps.messenger.acceptTcpEnvelope(env, ip),
         openScreen: deps.openScreen,
-        supportsWait: (peerId) => this.peerSupportsTransferWait(peerId)
+        supportsWait: (peerId) => this.peerSupportsTransferWait(peerId),
+        openEncrypted: (hello) => this.negotiateEncrypted(hello)
       },
       deps.bindAddress
     )
@@ -797,6 +802,7 @@ export class FilesService extends EventEmitter {
       saveDir: base,
       cancelRef,
       supportsWait: this.peerSupportsTransferWait(inc.peerId),
+      enc: this.pullEncryption(inc.peerId),
       onProgress: (delta, transferredDelta = delta) => {
         inc.bytesDone += delta
         inc.bytesTransferred = (inc.bytesTransferred ?? 0) + transferredDelta
@@ -1834,6 +1840,20 @@ export class FilesService extends EventEmitter {
   private peerSupportsTransferWait(peerId: string): boolean {
     const caps = this.deps.registry.get(peerId)?.profile.caps
     return Array.isArray(caps) && caps.includes(CAPS.transferWait)
+  }
+
+  /** 服务端接受 enc-hello：对端必须已在线且会话密钥可得，否则拒绝（退回不了明文，只能断链） */
+  private negotiateEncrypted(hello: EncHelloFrame): { key: Buffer; peerId: string } | null {
+    if (!this.deps.enc?.canEncrypt(hello.from)) return null
+    const key = this.deps.enc.sessionKey(hello.from)
+    return key ? { key, peerId: hello.from } : null
+  }
+
+  /** 拉取端是否可加密：仅对端声明 enc1 且会话密钥可得时启用 */
+  private pullEncryption(peerId: string): { key: Buffer; peerId: string } | undefined {
+    if (!this.deps.enc?.canEncrypt(peerId)) return undefined
+    const key = this.deps.enc.sessionKey(peerId)
+    return key ? { key, peerId } : undefined
   }
 
   private defaultReceiveDir(peerId: string): string {

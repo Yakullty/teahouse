@@ -23,6 +23,9 @@ function peer(nodeId: string, overrides: Partial<PeerView> = {}): PeerView {
     lastSeen: 1,
     ver: '0.41.0',
     caps: [],
+    encrypted: false,
+    keyFingerprint: '',
+    keyChanged: false,
     ...overrides
   }
 }

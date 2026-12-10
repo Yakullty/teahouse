@@ -238,6 +238,11 @@ export const MIGRATIONS: ReadonlyArray<string> = [
   // 本机接收位置独立于可导入导出的消息内容，旧记录可手动定位。
   `
   ALTER TABLE nwt_messages ADD COLUMN local_path TEXT;
+  `,
+  // v20：enc1 长期公钥钉扎（protocol §13.3）。首次见到即钉扎；后续变更只置标记，由界面提示。
+  `
+  ALTER TABLE peers ADD COLUMN pubkey TEXT NOT NULL DEFAULT '';
+  ALTER TABLE peers ADD COLUMN pubkey_changed INTEGER NOT NULL DEFAULT 0;
   `
 ]
 

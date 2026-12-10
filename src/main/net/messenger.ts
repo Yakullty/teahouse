@@ -3,13 +3,17 @@ import { createConnection } from 'node:net'
 import { EventEmitter } from 'node:events'
 import {
   MSG_TYPES,
+  TEXT_TCP_LIMIT,
+  TEXT_UDP_LIMIT,
   TIMINGS,
   UDP_MAX_PAYLOAD,
   type AckPayload,
+  type EncPayload,
   type Envelope,
   type Timings
 } from '../../shared/protocol'
-import { decodeTcpEnvelopeObject, encode, makeEnvelope } from './codec'
+import { decodeEnvelopeObject, encode, makeEnvelope } from './codec'
+import { openEnvelope, sealEnvelope, type EncContext } from './enc'
 import { encodeFrame, FrameReader } from './frame'
 import type { UdpChannel } from './udp'
 import type { PeerRegistry } from './peer-registry'
@@ -51,6 +55,7 @@ export class Messenger extends EventEmitter {
   private readonly pending = new Map<string, PendingEntry>()
   private readonly flushing = new Set<string>()
   private readonly cancelledQueued = new Set<string>()
+  private readonly enc: EncContext | null
 
   constructor(opts: {
     udp: UdpChannel
@@ -59,6 +64,7 @@ export class Messenger extends EventEmitter {
     queue: QueueStore
     dedup: DedupStore
     timings?: Partial<Timings>
+    enc?: EncContext
   }) {
     super()
     this.udp = opts.udp
@@ -67,6 +73,7 @@ export class Messenger extends EventEmitter {
     this.queue = opts.queue
     this.dedup = opts.dedup
     this.t = { ...TIMINGS, ...opts.timings }
+    this.enc = opts.enc ?? null
 
     this.udp.on('envelope', (env: Envelope, known: boolean, rinfo: RemoteInfo) => {
       if (known) this.handle(env, rinfo)
@@ -104,7 +111,7 @@ export class Messenger extends EventEmitter {
   sendBestEffort(peerId: string, env: Envelope): void {
     const record = this.registry.get(peerId)
     if (!record) return
-    const buf = encode(env)
+    const buf = encode(this.seal(peerId, env))
     if (buf.length > UDP_MAX_PAYLOAD) return
     this.udp.sendBuffer(buf, record.ip, record.udpPort)
   }
@@ -155,9 +162,8 @@ export class Messenger extends EventEmitter {
 
   /** TCP 控制帧入口：复用同一套入站白名单、去重和事件分发。 */
   acceptTcpEnvelope(raw: Envelope, remoteAddress?: string): boolean {
-    const result = decodeTcpEnvelopeObject(raw)
-    if (!result.ok || !result.known) return false
-    const env = result.env
+    const env = this.unseal(raw, TEXT_TCP_LIMIT)
+    if (!env) return false
     if (env.from === this.selfId) return false
     if (!isReliableControlType(env.type)) {
       return false
@@ -177,9 +183,10 @@ export class Messenger extends EventEmitter {
    *  等待表按 (收件人, 信封 id) 复合键——群消息同一信封并发发往多个成员互不串线（§7.4） */
   private sendAwaitAck(peerId: string, env: Envelope, signal?: AbortSignal): Promise<boolean> {
     if (signal?.aborted) return Promise.resolve(false)
-    const buf = encode(env)
+    const wire = this.seal(peerId, env)
+    const buf = encode(wire)
     if (buf.length > UDP_MAX_PAYLOAD) {
-      return this.sendTcpAwaitAck(peerId, env, signal)
+      return this.sendTcpAwaitAck(peerId, wire, signal)
     }
     return new Promise((resolve) => {
       const key = this.queueKey(peerId, env.id)
@@ -205,7 +212,7 @@ export class Messenger extends EventEmitter {
       let attempt = 0
       const step = (): void => {
         if (attempt === delays.length) {
-          void this.sendTcpAwaitAck(peerId, env, signal).then((acked) => entry.settle(acked))
+          void this.sendTcpAwaitAck(peerId, wire, signal).then((acked) => entry.settle(acked))
           return
         }
         const record = this.registry.get(peerId)
@@ -222,7 +229,7 @@ export class Messenger extends EventEmitter {
     })
   }
 
-  private sendTcpAwaitAck(peerId: string, env: Envelope, signal?: AbortSignal): Promise<boolean> {
+  private sendTcpAwaitAck(peerId: string, wire: Envelope, signal?: AbortSignal): Promise<boolean> {
     if (signal?.aborted) return Promise.resolve(false)
     const record = this.registry.get(peerId)
     if (!record) return Promise.resolve(false)
@@ -243,7 +250,7 @@ export class Messenger extends EventEmitter {
       signal?.addEventListener('abort', abort, { once: true })
       const reader = new FrameReader(
         (frame) => {
-          if (frame.type === 'msg-ack' && frame.ackFor === env.id) {
+          if (frame.type === 'msg-ack' && frame.ackFor === wire.id) {
             settle(true)
             return
           }
@@ -255,7 +262,7 @@ export class Messenger extends EventEmitter {
 
       socket.setNoDelay(true)
       socket.on('connect', () => {
-        socket.write(encodeFrame({ type: 'msg', envelope: env }))
+        socket.write(encodeFrame({ type: 'msg', envelope: wire }))
       })
       socket.on('data', (chunk) => reader.feed(chunk))
       socket.on('error', () => settle(false))
@@ -267,6 +274,25 @@ export class Messenger extends EventEmitter {
     return `${peerId}|${msgId}`
   }
 
+  /** 出站加密（protocol §13.1）：仅当对端声明 enc1 且会话密钥可得时才封装，否则原样明文。 */
+  private seal(peerId: string, env: Envelope): Envelope {
+    if (!this.enc?.canEncrypt(peerId)) return env
+    const key = this.enc.sessionKey(peerId)
+    return key ? sealEnvelope(env, key) : env
+  }
+
+  /** 入站解密：enc 外壳必须能解开且内层为已知类型，否则整包丢弃（不降级明文处理）。 */
+  private unseal(raw: Envelope, textLimit: number): Envelope | null {
+    if (raw.type !== MSG_TYPES.enc) {
+      const result = decodeEnvelopeObject(raw, textLimit)
+      return result.ok && result.known ? result.env : null
+    }
+    const key = this.enc?.sessionKey(raw.from) ?? null
+    if (!key) return null
+    const result = openEnvelope(raw as Envelope<EncPayload>, key, textLimit)
+    return result.ok && result.known ? result.env : null
+  }
+
   private flushQueueSafely(peerId: string): void {
     this.flushQueue(peerId).catch((err) => {
       if (isDatabaseClosedError(err)) return
@@ -274,8 +300,10 @@ export class Messenger extends EventEmitter {
     })
   }
 
-  private handle(env: Envelope, rinfo: RemoteInfo): void {
-    if (env.from === this.selfId) return
+  private handle(raw: Envelope, rinfo: RemoteInfo): void {
+    if (raw.from === this.selfId) return
+    const env = this.unseal(raw, TEXT_UDP_LIMIT)
+    if (!env) return
 
     if (env.type === MSG_TYPES.ack) {
       const ackFor = (env.payload as AckPayload).ackFor
