@@ -13,7 +13,7 @@ head { display: none; }
   --text-1: #191919;
   --text-2: #666666;
   --text-3: #8a8a8a;
-  --text-placeholder: #9a9a9a;
+  --text-placeholder: #767676;
   --font-xs: 12px;
   --font-sm: 13px;
   --font-md: 14px;
@@ -89,7 +89,7 @@ html[data-theme='dark'] {
   --text-1: #d6d6d6;
   --text-2: #a0a0a0;
   --text-3: #8a8a8a;
-  --text-placeholder: #7a7a7a;
+  --text-placeholder: #8a8a8a;
   --bg-window: #111111;
   --bg-list: #191919;
   --bg-chat: #111111;

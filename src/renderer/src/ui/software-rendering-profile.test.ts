@@ -25,7 +25,7 @@ describe('Win7 与 Linux 软渲染画像', () => {
     expect(tokensSource).toContain("html[data-rendering='software']")
     expect(imageViewerSource).not.toContain('backdrop-filter')
     expect(tokensSource).toContain('--material-strong: #ffffff')
-    expect(tokensSource).toContain('--material-strong: #202a38')
+    expect(tokensSource).toContain('--material-strong: #232323')
     expect(tokensSource).toContain('--shadow-float: 0 4px 14px')
     expect(tokensSource).toContain('--media-toolbar: #202a38')
     expect(imageViewerSource).toContain('background: var(--media-toolbar)')

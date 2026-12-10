@@ -16,9 +16,9 @@ function luminance(hex: string): number {
 }
 
 describe('Naive UI 茶话间主题', () => {
-  it('保持雾蓝主色、紧凑控件和简洁圆角标尺', () => {
-    expect(teahouseLightThemeOverrides.common?.primaryColor).toBe('#416d9f')
-    expect(teahouseDarkThemeOverrides.common?.primaryColor).toBe('#86ade0')
+  it('保持微信绿主色、紧凑控件和简洁圆角标尺', () => {
+    expect(teahouseLightThemeOverrides.common?.primaryColor).toBe('#07c160')
+    expect(teahouseDarkThemeOverrides.common?.primaryColor).toBe('#07c160')
     expect(teahouseLightThemeOverrides.common?.borderRadius).toBe('12px')
     expect(teahouseLightThemeOverrides.Button?.borderRadiusMedium).toBe('8px')
     expect(teahouseLightThemeOverrides.Button?.heightMedium).toBe('34px')
