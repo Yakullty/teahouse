@@ -1189,7 +1189,7 @@ onUnmounted(() => {
 .rail-btn.active,
 .rail-btn.active:hover {
   background: var(--rail-active);
-  color: #ffffff;
+  color: var(--rail-focus);
   box-shadow: none;
 }
 .rail-btn:active:not(.is-disabled) {

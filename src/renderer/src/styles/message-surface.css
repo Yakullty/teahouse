@@ -83,6 +83,7 @@ button.sender:enabled:hover, button.sender:focus-visible { color: var(--primary)
 }
 
 .row.peer .bubble {
+  color: var(--text-1);
   background: var(--bubble-peer);
   border-color: var(--bubble-peer-edge);
   border-top-left-radius: 4px;
@@ -90,6 +91,7 @@ button.sender:enabled:hover, button.sender:focus-visible { color: var(--primary)
 }
 
 .row.mine .bubble {
+  color: var(--text-1);
   background: var(--bubble-mine);
   border-color: var(--bubble-mine-edge);
   border-top-right-radius: 4px;
