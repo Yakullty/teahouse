@@ -38,3 +38,7 @@ CLAUDE.md
 
 /build/nwt-runtime/
 /native/nwt/__pycache__/
+release-win/
+release-win2/
+release-win3/
+release-win4/

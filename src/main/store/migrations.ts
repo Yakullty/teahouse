@@ -246,17 +246,85 @@ export const MIGRATIONS: ReadonlyArray<string> = [
   `
 ]
 
+// 已发布的 interim 包（0.72.6 内测版）把 enc1 公钥列当作 v19 落库，而正式编号里
+// v19 是 nwt_messages.local_path、v20 才是公钥列。这种库 user_version=19，续跑 v20
+// 会撞 duplicate column name 直接抛错，导致启动降级到内存库、聊天记录"看起来丢了"。
+// 打开库时先就地补齐，避免任何一台跑过内测包的机器升级即失效。
+export const INTERIM_PUBKEY_VERSION = 19
+
+function hasColumn(db: DatabaseT.Database, table: string, column: string): boolean {
+  return (db.pragma(`table_info(${table})`) as Array<{ name: string }>).some((col) => col.name === column)
+}
+
+function hasTable(db: DatabaseT.Database, table: string): boolean {
+  return !!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(table)
+}
+
+/** 返回 true 表示修复过 interim 半迁移库（调用方可据此记一条诊断） */
+export function repairInterimMigration(db: DatabaseT.Database): boolean {
+  const version = db.pragma('user_version', { simple: true }) as number
+  if (version < INTERIM_PUBKEY_VERSION) return false
+  if (!hasTable(db, 'peers') || !hasColumn(db, 'peers', 'pubkey')) return false
+  if (!hasColumn(db, 'peers', 'pubkey_changed')) {
+    db.exec('ALTER TABLE peers ADD COLUMN pubkey_changed INTEGER NOT NULL DEFAULT 0;')
+  }
+  if (hasTable(db, 'nwt_messages') && !hasColumn(db, 'nwt_messages', 'local_path')) {
+    db.exec('ALTER TABLE nwt_messages ADD COLUMN local_path TEXT;')
+  }
+  // 公钥列已在（interim 的 v19），版本号对齐到正式编号的 v20，跳过重复的 ADD COLUMN
+  db.pragma('user_version = 20')
+  return true
+}
+
+const ALREADY_APPLIED = /duplicate column name|already exists/i
+
+function isAlreadyApplied(err: unknown): boolean {
+  return ALREADY_APPLIED.test(err instanceof Error ? err.message : String(err))
+}
+
+function splitStatements(sql: string): string[] {
+  return sql
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('--'))
+    .join('\n')
+    .split(';')
+    .map((stmt) => stmt.trim())
+    .filter(Boolean)
+    .map((stmt) => `${stmt};`)
+}
+
+// 整段失败时逐条重放：已存在的列/表跳过，缺失的部分补齐，保证不再因编号错位卡死启动
+function applyStatementWise(db: DatabaseT.Database, sql: string, version: number): void {
+  db.exec('BEGIN')
+  try {
+    for (const stmt of splitStatements(sql)) {
+      try {
+        db.exec(stmt)
+      } catch (err) {
+        if (!isAlreadyApplied(err)) throw err
+      }
+    }
+    db.pragma(`user_version = ${version + 1}`)
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
+}
+
 export function applyMigrations(db: DatabaseT.Database): void {
+  repairInterimMigration(db)
   const current = db.pragma('user_version', { simple: true }) as number
   for (let v = current; v < MIGRATIONS.length; v++) {
-    db.exec('BEGIN')
     try {
+      db.exec('BEGIN')
       db.exec(MIGRATIONS[v])
       db.pragma(`user_version = ${v + 1}`)
       db.exec('COMMIT')
     } catch (err) {
       db.exec('ROLLBACK')
-      throw err
+      if (!isAlreadyApplied(err)) throw err
+      applyStatementWise(db, MIGRATIONS[v], v)
     }
   }
 }

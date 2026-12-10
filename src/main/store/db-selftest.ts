@@ -221,6 +221,34 @@ try {
   assert.equal(v14Grants.list().length, 0, '升级到 v14 不得凭空产生例外')
   legacyV13.close()
 
+  // interim 半迁移库：内测包把公钥列写成 v19，升级后不得降级到内存库（决议：迁移幂等）
+  const interimPath = join(dir, 'interim-19.db')
+  const interimDb = new Database(interimPath)
+  for (let index = 0; index < 18; index += 1) interimDb.exec(MIGRATIONS[index])
+  interimDb.exec(MIGRATIONS[19]) // 正式 v20 的公钥列，被内测包提前执行
+  interimDb.pragma('user_version = 19') // 但正式 v19 的 local_path 从未执行
+  assert.equal(
+    (interimDb.pragma('table_info(nwt_messages)') as Array<{ name: string }>).some((col) => col.name === 'local_path'),
+    false,
+    '构造的 interim 库应缺 local_path'
+  )
+  applyMigrations(interimDb)
+  assert.equal(
+    interimDb.pragma('user_version', { simple: true }),
+    MIGRATIONS.length,
+    'interim 库应补齐并迁移至当前版本'
+  )
+  assert.equal(
+    (interimDb.pragma('table_info(nwt_messages)') as Array<{ name: string }>).some((col) => col.name === 'local_path'),
+    true,
+    'interim 库应补上缺失的 local_path 列'
+  )
+  interimDb.close()
+  // 重开一次：修复必须可重复执行，第二次不得再报错
+  const interimReopened = openDatabase(interimPath)
+  assert.equal(interimReopened.pragma('user_version', { simple: true }), MIGRATIONS.length, '重开 interim 库版本应稳定')
+  interimReopened.close()
+
   // 2. 联系人 upsert / 载入往返
   const repo = new PeersRepo(db)
   repo.upsertMany([makePeer('alice'), makePeer('bob')])
