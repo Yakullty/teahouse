@@ -249,6 +249,37 @@ try {
   assert.equal(interimReopened.pragma('user_version', { simple: true }), MIGRATIONS.length, '重开 interim 库版本应稳定')
   interimReopened.close()
 
+  // 正式版 0.72.6 的库：只到 v19（有 local_path，没有公钥列），升级须补 v20
+  const official19Path = join(dir, 'official-19.db')
+  const official19 = new Database(official19Path)
+  for (let index = 0; index < 19; index += 1) official19.exec(MIGRATIONS[index])
+  official19.pragma('user_version = 19')
+  applyMigrations(official19)
+  assert.equal(official19.pragma('user_version', { simple: true }), MIGRATIONS.length, 'v19 正式库应升级到当前版本')
+  assert.equal(
+    (official19.pragma('table_info(peers)') as Array<{ name: string }>).some((col) => col.name === 'pubkey'),
+    true,
+    'v19 正式库升级后应有 pubkey 列'
+  )
+  official19.close()
+
+  // user_version 领先于本分支且缺列（如装过更新的上游版本再回退）：不得报错，列须补齐
+  const aheadPath = join(dir, 'ahead-22.db')
+  const ahead = new Database(aheadPath)
+  for (let index = 0; index < MIGRATIONS.length; index += 1) ahead.exec(MIGRATIONS[index])
+  ahead.exec('ALTER TABLE peers DROP COLUMN pubkey;')
+  ahead.exec('ALTER TABLE peers DROP COLUMN pubkey_changed;')
+  ahead.pragma('user_version = 22')
+  applyMigrations(ahead)
+  const aheadCols = new Set((ahead.pragma('table_info(peers)') as Array<{ name: string }>).map((col) => col.name))
+  assert.equal(
+    aheadCols.has('pubkey') && aheadCols.has('pubkey_changed'),
+    true,
+    '领先版本的库应就地补齐公钥列而不是跳过'
+  )
+  assert.equal(ahead.pragma('user_version', { simple: true }), 22, '领先版本号不得被回退')
+  ahead.close()
+
   // 2. 联系人 upsert / 载入往返
   const repo = new PeersRepo(db)
   repo.upsertMany([makePeer('alice'), makePeer('bob')])

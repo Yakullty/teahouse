@@ -246,12 +246,12 @@ export const MIGRATIONS: ReadonlyArray<string> = [
   `
 ]
 
-// 已发布的 interim 包（0.72.6 内测版）把 enc1 公钥列当作 v19 落库，而正式编号里
-// v19 是 nwt_messages.local_path、v20 才是公钥列。这种库 user_version=19，续跑 v20
-// 会撞 duplicate column name 直接抛错，导致启动降级到内存库、聊天记录"看起来丢了"。
-// 打开库时先就地补齐，避免任何一台跑过内测包的机器升级即失效。
-export const INTERIM_PUBKEY_VERSION = 19
-
+// 历史包之间存在两种"半迁移"状态，都必须能在升级时自愈，否则启动降级到内存库、
+// 聊天记录看起来丢失：
+//   1) 内测包（0.72.6 interim）把 enc1 公钥列当作 v19 落库，缺正式 v19 的 local_path；
+//   2) 正式版 0.72.6 只有到 v19 的迁移，本来就没有公钥列（正常待补）。
+// 因此打开库时先把 enc1 依赖的列补齐，完全不依赖 user_version，也不改动版本号——
+// 版本号交给后续迁移（撞 duplicate column 时逐条跳过并推进），兼容领先于本分支的库。
 function hasColumn(db: DatabaseT.Database, table: string, column: string): boolean {
   return (db.pragma(`table_info(${table})`) as Array<{ name: string }>).some((col) => col.name === column)
 }
@@ -260,20 +260,24 @@ function hasTable(db: DatabaseT.Database, table: string): boolean {
   return !!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(table)
 }
 
-/** 返回 true 表示修复过 interim 半迁移库（调用方可据此记一条诊断） */
-export function repairInterimMigration(db: DatabaseT.Database): boolean {
-  const version = db.pragma('user_version', { simple: true }) as number
-  if (version < INTERIM_PUBKEY_VERSION) return false
-  if (!hasTable(db, 'peers') || !hasColumn(db, 'peers', 'pubkey')) return false
-  if (!hasColumn(db, 'peers', 'pubkey_changed')) {
-    db.exec('ALTER TABLE peers ADD COLUMN pubkey_changed INTEGER NOT NULL DEFAULT 0;')
+/** 返回 true 表示补过列（调用方可据此记一条诊断） */
+export function ensureEncColumns(db: DatabaseT.Database): boolean {
+  let changed = false
+  if (hasTable(db, 'peers')) {
+    if (!hasColumn(db, 'peers', 'pubkey')) {
+      db.exec("ALTER TABLE peers ADD COLUMN pubkey TEXT NOT NULL DEFAULT '';")
+      changed = true
+    }
+    if (!hasColumn(db, 'peers', 'pubkey_changed')) {
+      db.exec('ALTER TABLE peers ADD COLUMN pubkey_changed INTEGER NOT NULL DEFAULT 0;')
+      changed = true
+    }
   }
   if (hasTable(db, 'nwt_messages') && !hasColumn(db, 'nwt_messages', 'local_path')) {
     db.exec('ALTER TABLE nwt_messages ADD COLUMN local_path TEXT;')
+    changed = true
   }
-  // 公钥列已在（interim 的 v19），版本号对齐到正式编号的 v20，跳过重复的 ADD COLUMN
-  db.pragma('user_version = 20')
-  return true
+  return changed
 }
 
 const ALREADY_APPLIED = /duplicate column name|already exists/i
@@ -313,7 +317,7 @@ function applyStatementWise(db: DatabaseT.Database, sql: string, version: number
 }
 
 export function applyMigrations(db: DatabaseT.Database): void {
-  repairInterimMigration(db)
+  ensureEncColumns(db)
   const current = db.pragma('user_version', { simple: true }) as number
   for (let v = current; v < MIGRATIONS.length; v++) {
     try {
